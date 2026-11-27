@@ -4223,8 +4223,8 @@ private:
     }
 
     /*!
-     * Stage 2: apply a validated request in the order described by
-     * setup_mode_t::standard, writing the values in effect back into it.
+     * Apply a validated request in the order described by setup_mode_t::standard,
+     * writing the values in effect back into it.
      * \return true if every value was applied exactly as requested
      */
     bool trigger_apply(trigger_request_t& request, const uhd::pv_device& dev)
@@ -4400,10 +4400,20 @@ private:
      * if earlier ones fail; failures are logged, not thrown, so the caller can
      * rethrow the original error.
      */
-    void trigger_disable_all_after_failure(const uhd::pv_device& dev) noexcept
+    void trigger_handle_failure(const uhd::pv_device& dev,
+            const uhd::trigger_pv::failure_handling_t handling) noexcept
     {
         using namespace uhd::trigger_pv;
+        if(handling == failure_handling_t::flexible) {
+            // Do nothing
+            return;
+        }
 
+        if(handling != failure_handling_t::disable_all_after_validation) {
+            UHD_LOG_ERROR("MULTI_USRP", "Unrecognized failure handling selected. "
+                    "Defaulting to failure_handling_t::disable_all_after_validation.");
+        }
+        // Disable everything (apply failure_handling_t::disable_all_after_validation)
         auto attempt = [this](const auto& make_path, const std::string& value) {
             std::string path_name = "(unknown path)";
             try {
@@ -4462,21 +4472,6 @@ private:
         }
     }
 
-    /*!
-     * Run failure handling for a uhd::value_error or uhd::index_error only if it
-     * was thrown after validation (which should not happen). During validation
-     * nothing on the device has been changed.
-     */
-    void handle_trigger_failure_if(
-        const bool validated, const trigger_request_t& request, const uhd::pv_device& dev) noexcept
-    {
-        if (validated
-            && request.op.failure_handling
-                   == uhd::trigger_pv::failure_handling_t::disable_all_after_validation) {
-            trigger_disable_all_after_failure(dev);
-        }
-    }
-
 public:
     bool trigger_configure(const uhd::trigger_pv::trigger_op_t* op,
         uhd::trigger_pv::trigger_global_t* global,
@@ -4490,9 +4485,7 @@ public:
         // Throws uhd::not_implemented_error before anything else for non Per Vices devices.
         uhd::pv_device& dev = trigger_pv_device();
 
-        // Deep copies of the caller's structs, in the library's layout. All work
-        // below is done on these; the caller's structs are only written back on
-        // success, so after an exception they still hold exactly what was requested.
+        // Deep copy the caller's structs and convert them from host to library format
         trigger_request_t request;
         // A null op means "use the defaults".
         request.op = (op != nullptr) ? detail::deep_copy_from_caller(*op) : trigger_op_t{};
@@ -4505,39 +4498,48 @@ public:
         request.rx = detail::deep_copy_array_from_caller(rx, rx_len);
         request.tx = detail::deep_copy_array_from_caller(tx, tx_len);
 
-        bool exact = false;
-        // value_error and index_error skip failure handling only while nothing
-        // on the device can have changed.
-        bool validated = false;
         try {
             // Throw if a channel is unset, does not exist, or is specified twice.
+            // Get a list of unspecified channels
+            // and validate if all specified channels are im
             request.unspecified_rx = detail::find_unspecified_channels(request.rx, get_rx_num_channels());
             request.unspecified_tx = detail::find_unspecified_channels(request.tx, get_tx_num_channels());
 
+            // Validate the settings
             trigger_validate(request, dev);
-            validated = true;
-            exact     = trigger_apply(request, dev);
+
+        // Do nothing and rethrow on value or index error
         } catch (const uhd::value_error&) {
-            handle_trigger_failure_if(validated, request, dev);
             throw;
         } catch (const uhd::index_error&) {
-            handle_trigger_failure_if(validated, request, dev);
             throw;
+        // Carry out requested failure handling on any other error
         } catch (...) {
-            if (request.op.failure_handling == failure_handling_t::disable_all_after_validation) {
-                trigger_disable_all_after_failure(dev);
-            }
-            throw; // Rethrow the original exception.
+            trigger_handle_failure(dev, request.op.failure_handling);
+            throw;
         }
 
-        // Success. Validate every caller element before writing any of them, so
-        // the caller's structs are either all updated or all left as requested.
-        for (size_t channel_index = 0; channel_index < rx_len; channel_index++) {
-            detail::caller_element(rx, rx_len, channel_index);
+        bool exact = false;
+        try {
+            // Apply settings
+            exact = trigger_apply(request, dev);
+
+        // Apply requested failure handling and rethrow.
+        // uhd::value_error and uhd::index_error mean nothing on the device was changed (other than gets),
+        // which is no longer true once trigger_apply has started, so they are rethrown as uhd::runtime_error.
+        // Index and value errors should be impossible during this state. It would mean either the validation
+        // failed or the server did something unexpected.
+        } catch (const uhd::value_error& e) {
+            trigger_handle_failure(dev, request.op.failure_handling);
+            throw uhd::runtime_error(std::string("trigger_configure: unexpected value error while applying the configuration: ") + e.what());
+        } catch (const uhd::index_error& e) {
+            trigger_handle_failure(dev, request.op.failure_handling);
+            throw uhd::runtime_error(std::string("trigger_configure: unexpected index error while applying the configuration: ") + e.what());
+        } catch (...) {
+            trigger_handle_failure(dev, request.op.failure_handling);
+            throw;
         }
-        for (size_t channel_index = 0; channel_index < tx_len; channel_index++) {
-            detail::caller_element(tx, tx_len, channel_index);
-        }
+
         // Deep copy the actual values back to the caller.
         if (global != nullptr) {
             detail::deep_copy_to_caller(*request.global, *global);
