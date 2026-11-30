@@ -786,6 +786,7 @@ crimson_tng_impl::crimson_tng_impl(const device_addr_t &_device_addr)
     // Begin FPGA reset at tx chain
     TREE_CREATE_RW(PV_DEVICE_MB_PATH / "fpga" / "board" / "reg_rst_req",  "fpga/board/reg_rst_req", int, int);
     _tree->access<int>(PV_DEVICE_MB_PATH / "fpga/board/reg_rst_req").set(17);
+    std::cout << "Normal reset on launch\n";
 
     TREE_CREATE_RW(PV_DEVICE_MB_PATH / "system/max_rate", "system/max_rate", double, double);
     try {
