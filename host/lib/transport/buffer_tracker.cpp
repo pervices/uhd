@@ -2,6 +2,10 @@
 
 #include <uhdlib/transport/buffer_tracker.hpp>
 
+#include <uhd/utils/log.hpp>
+
+#include <algorithm>
+
 namespace uhd { namespace transport {
 
 // Used to track the buffer level
@@ -19,9 +23,13 @@ void buffer_tracker::set_start_of_burst_time( const uhd::time_spec_t & sob ) {
     lastest_sob = sob;
 }
 
-// Sets the time when this burst ends
+// Removes the next burst start time
 void buffer_tracker::pop_back_start_of_burst_time() {
-    blank_period_stop.pop_back();
+    if(!blank_period_stop.empty()) [[likely]] {
+        blank_period_stop.pop_back();
+    } else {
+        UHD_LOG_ERROR("SEND", "Attempted to pop start of burst time, but none exist.");
+    }
 }
 
 // Sets the time when streaming begins
@@ -33,16 +41,29 @@ void buffer_tracker::set_end_of_burst_time( const uhd::time_spec_t & eob ) {
     // Record the start of a new blanking period
     blank_period_start.push_back(eob);
 }
-// Sets the time when this burst ends
+// Removes the next burst end time
 void buffer_tracker::pop_back_end_of_burst_time() {
-    return blank_period_start.pop_back();
+    if(!blank_period_start.empty()) [[likely]] {
+        blank_period_start.pop_back();
+    } else {
+        UHD_LOG_ERROR("SEND", "Attempted to pop end of burst time, but none exist.");
+    }
 }
 
 // Gets the predicted buffer level at the time requested
 int64_t buffer_tracker::get_buffer_level( const uhd::time_spec_t & now ) {
 
-    int64_t blank_periods_to_remove = 0;
-    for(uint64_t n = 0; (n < blank_period_stop.size()); n++) {
+    // blank_period_start and blank_period_stop are paired by index. They should never differ in length by more
+    // than one start entry, but a lost or unmatched sob/eob can break that. Only walk complete pairs so that a
+    // mismatch can only affect the prediction, never memory
+    const size_t num_pairs = std::min(blank_period_start.size(), blank_period_stop.size());
+    if(blank_period_stop.size() > blank_period_start.size() && !mismatch_logged) [[unlikely]] {
+        mismatch_logged = true;
+        UHD_LOG_ERROR("SEND", "Buffer tracker has more start of bursts than end of bursts. Predicted buffer level may be inaccurate.");
+    }
+
+    size_t blank_periods_to_remove = 0;
+    for(size_t n = 0; n < num_pairs; n++) {
         // Don't process blank periods in the future
         if(blank_period_stop[n] >= now) {
             break;
