@@ -19,9 +19,13 @@ void buffer_tracker::set_start_of_burst_time( const uhd::time_spec_t & sob ) {
     lastest_sob = sob;
 }
 
-// Sets the time when this burst ends
+// Removes the next burst start time
 void buffer_tracker::pop_back_start_of_burst_time() {
-    blank_period_stop.pop_back();
+    if(blank_period_stop.size > 0) [[likely]] {
+        blank_period_stop.pop_back();
+    } else {
+        UHD_LOG_ERROR("SEND", "Attempted to pop start of burst time, but none exist.");
+    }
 }
 
 // Sets the time when streaming begins
@@ -33,9 +37,13 @@ void buffer_tracker::set_end_of_burst_time( const uhd::time_spec_t & eob ) {
     // Record the start of a new blanking period
     blank_period_start.push_back(eob);
 }
-// Sets the time when this burst ends
+// Removes the next burst end time
 void buffer_tracker::pop_back_end_of_burst_time() {
-    return blank_period_start.pop_back();
+    if(blank_period_stop.size > 0) [[likely]] {
+        blank_period_start.pop_back();
+    } else {
+        UHD_LOG_ERROR("SEND", "Attempted to end of burst time, but none exist.");
+    }
 }
 
 // Gets the predicted buffer level at the time requested
