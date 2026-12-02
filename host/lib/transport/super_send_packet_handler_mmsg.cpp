@@ -35,6 +35,7 @@ send_packet_handler_mmsg::send_packet_handler_mmsg(const std::vector<size_t>& ch
     _DEVICE_BUFFER_SIZE(device_buffer_size),
     _NUM_CHANNELS(channels.size()),
     _clock_sync(clock_sync_info_owner.get()),
+    buffer_level_manager(_sample_rate),
     _clock_sync_owner(clock_sync_info_owner),
     _intermediate_send_buffer_pointers(_NUM_CHANNELS),
     _intermediate_send_buffer_wrapper(_intermediate_send_buffer_pointers.data(), _NUM_CHANNELS),
@@ -48,7 +49,7 @@ send_packet_handler_mmsg::send_packet_handler_mmsg(const std::vector<size_t>& ch
     std::copy(channels.begin(), channels.end(), _channels);
 
 
-    ch_send_buffer_info_group = std::vector<ch_send_buffer_info>(_NUM_CHANNELS, ch_send_buffer_info(0, HEADER_SIZE, _bytes_per_sample * (_DEVICE_PACKET_NSAMP_MULTIPLE - 1), _sample_rate));
+    ch_send_buffer_info_group = std::vector<ch_send_buffer_info>(_NUM_CHANNELS, ch_send_buffer_info(0, HEADER_SIZE, _bytes_per_sample * (_DEVICE_PACKET_NSAMP_MULTIPLE - 1)));
 
     // Creates and binds to sockets
     for(size_t n = 0; n < _NUM_CHANNELS; n++) {
@@ -129,9 +130,7 @@ send_packet_handler_mmsg::~send_packet_handler_mmsg(void){
 
 void send_packet_handler_mmsg::set_samp_rate(const double rate) {
     _sample_rate = rate;
-    for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-        ch_send_buffer_info_i.buffer_level_manager.set_sample_rate(rate);
-    }
+    buffer_level_manager.set_sample_rate(rate);
 
     // Drop packets if they are within the lower of 20% of a buffer of being late and 40us
     // 40e-6 was chosen since it is extremely rare for packets to be over 35e-6 seconds late based on clock sync predictions
@@ -170,10 +169,9 @@ void send_packet_handler_mmsg::lock_channel_streaming(size_t channel_num) {
     }
 }
 
-send_packet_handler_mmsg::ch_send_buffer_info::ch_send_buffer_info(const size_t size, const size_t vrt_header_size, const size_t cache_size, const double rate)
+send_packet_handler_mmsg::ch_send_buffer_info::ch_send_buffer_info(const size_t size, const size_t vrt_header_size, const size_t cache_size)
 : _vrt_header_size(vrt_header_size),
-sample_cache(std::vector<int8_t>(cache_size)),
-buffer_level_manager(rate)
+sample_cache(std::vector<int8_t>(cache_size))
 {
     resize_and_clear(size);
 }
@@ -200,21 +198,32 @@ void send_packet_handler_mmsg::expand_send_buffer_info(size_t new_size) {
     }
 }
 
-int send_packet_handler_mmsg::check_fc_npackets(const size_t ch_i) {
-    if(!use_blocking_fc) [[likely]] {
+int send_packet_handler_mmsg::check_fc_npackets() {
+    // Get the buffer level on the unit
+    uhd::time_spec_t device_time = _clock_sync->get_device_time();
+    int64_t buffer_level = buffer_level_manager.get_buffer_level(device_time);
 
-        // Get the buffer level on the unit
-        uhd::time_spec_t device_time = _clock_sync->get_device_time();
-        int64_t buffer_level = ch_send_buffer_info_group[ch_i].buffer_level_manager.get_buffer_level(device_time);
+    int num_packets_to_send = (int) std::ceil((_DEVICE_TARGET_NSAMPS - buffer_level) / ((double)_max_samples_per_packet));
 
-        int num_packets_to_send = (int) std::ceil((_DEVICE_TARGET_NSAMPS - buffer_level) / ((double)_max_samples_per_packet));
+    return num_packets_to_send;
+}
 
-        return num_packets_to_send;
+int send_packet_handler_mmsg::check_blocking_npackets() {
+    int lowest_packets_to_send = std::numeric_limits<int>::max();
 
-    } else {
+    for(size_t ch_i = 0; ch_i < _NUM_CHANNELS; ch_i++) {
+        // Get buffer level
         int64_t buffer_level = get_buffer_level_from_device(ch_i);
-        return (int) std::ceil((blocking_setpoint - buffer_level) / ((double)_max_samples_per_packet));
+
+        // Get number of packets that can be sent rounded up
+        int ch_packets_to_send = (int) std::ceil((blocking_setpoint - buffer_level) / ((double)_max_samples_per_packet));
+
+        // Use the channel with the lowest number of packets needed to avoid overflows
+        if(ch_packets_to_send < lowest_packets_to_send) {
+            lowest_packets_to_send = ch_packets_to_send;
+        }
     }
+    return lowest_packets_to_send;
 }
 
 void send_packet_handler_mmsg::send_eob_packet(const uhd::tx_metadata_t &metadata, double timeout) {
@@ -240,9 +249,7 @@ void send_packet_handler_mmsg::send_eob_packet(const uhd::tx_metadata_t &metadat
     // Clears start of burst flag
     eob_md.start_of_burst = false;
     // Sets the eof time so buffer tracking can account for time between sob and eob
-    for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-        ch_send_buffer_info_i.buffer_level_manager.set_end_of_burst_time(uhd::time_spec_t::from_ticks(next_time_spec_samples, _sample_rate));
-    }
+    buffer_level_manager.set_end_of_burst_time(uhd::time_spec_t::from_ticks(next_time_spec_samples, _sample_rate));
 
     // Record amount of samples dropped so that user may be informed of it if they start a new stream
     // Don't print warning about dropped samples here because it often results in umimportant warnings
@@ -378,20 +385,17 @@ size_t send_packet_handler_mmsg::send(
     } else if(!specified_time && !(modified_metadata.end_of_burst && actual_nsamps_to_send == 0) && !use_blocking_fc) [[unlikely]] {
         // Get prediced buffer level
         uhd::time_spec_t device_time = _clock_sync->get_device_time();
-        // buffer_level_manager will be the same for all channels within a streamer so we can just check the first
-        int64_t buffer_level = ch_send_buffer_info_group[0].buffer_level_manager.get_buffer_level(device_time);
+        int64_t buffer_level = buffer_level_manager.get_buffer_level(device_time);
 
         // If we are not mid reprime and the buffer level is below the target threshold
-        if( device_time > ch_send_buffer_info_group[0].buffer_level_manager.peek_last_sob() && buffer_level  < _reprime_threshold) [[likely]] {
+        if( device_time > buffer_level_manager.peek_last_sob() && buffer_level  < _reprime_threshold) [[likely]] {
 
             // Time to start a new pseudo burst to recover
             // It should usually be now + SEND_NOW_DELAY
             // It must not be earlier than when the FPGA is expecting the next packet to arrive
             uhd::time_spec_t reprime_time = std::max(device_time + SEND_NOW_DELAY, uhd::time_spec_t::from_ticks(next_time_spec_samples, _sample_rate));
             // Update the buffer tracker to manage the new time
-            for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-                ch_send_buffer_info_i.buffer_level_manager.recovery_prep(reprime_time);
-            }
+            buffer_level_manager.recovery_prep(reprime_time);
             // Apply the start time for the new pseudo burst
             modified_metadata.has_time_spec = true;
             modified_metadata.time_spec = reprime_time;
