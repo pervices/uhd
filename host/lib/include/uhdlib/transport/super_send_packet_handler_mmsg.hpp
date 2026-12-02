@@ -615,6 +615,13 @@ private:
             (current_time.tv_sec == timeout_time.tv_sec && current_time.tv_nsec < timeout_time.tv_nsec))
         );
 
+        if(packets_sent >= num_packets) {
+            uhd::time_spec_t device_time = _clock_sync->get_device_time();
+            int64_t buffer_level = ch_send_buffer_info_group[0].buffer_level_manager.get_buffer_level(device_time);
+
+            std::cout << "buffer_level: " + std::to_string(buffer_level) + "\n";
+        }
+
         // Records how many samples were sent for future timestamp calculations
         next_time_spec_samples += samples_sent;
 
