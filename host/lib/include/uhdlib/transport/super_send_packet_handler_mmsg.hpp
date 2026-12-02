@@ -344,13 +344,6 @@ private:
         // Expands size of buffers used to store data to be sent
         expand_send_buffer_info(num_packets);
 
-        // Sets the start os burst time
-        if(metadata_.start_of_burst) {
-            for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-                ch_send_buffer_info_i.buffer_level_manager.set_start_of_burst_time(metadata_.time_spec);
-            }
-        }
-
         if(metadata_.has_time_spec) {
             // Convert the time spec to samples/round to the nearest sample
             // minus the samples in the cache
@@ -378,6 +371,14 @@ private:
             // Update the record of the last time a time spec was provided if it is valid
             } else {
                 next_time_spec_samples = time_spec_samples;
+            }
+        }
+
+        // Sets the start of burst time used in buffer level calculations
+        if(metadata_.start_of_burst) {
+            for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
+                // Set the buffer level
+                ch_send_buffer_info_i.buffer_level_manager.set_start_of_burst_time(time_spec_t::from_ticks(next_time_spec_samples - nsamps_in_cache, _sample_rate));
             }
         }
 
