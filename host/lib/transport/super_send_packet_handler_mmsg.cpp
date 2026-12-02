@@ -252,7 +252,7 @@ void send_packet_handler_mmsg::send_eob_packet(const uhd::tx_metadata_t &metadat
     nsamps_in_cache = 0;
 
     // Sends the eob packet
-    send_multiple_packets(dummy_buff_ptrs, dummy_samples_in_eob, eob_md, timeout, true);
+    // send_multiple_packets(dummy_buff_ptrs, dummy_samples_in_eob, eob_md, timeout, true);
 
     // Unlock the streaming lockfiles for each channel
     for (size_t n = 0; n < _NUM_CHANNELS; n++) {
@@ -338,7 +338,7 @@ size_t send_packet_handler_mmsg::send(
             }
             return 0;
         } else if(metadata.end_of_burst) {
-            // send_eob_packet(metadata, timeout);
+            send_eob_packet(metadata, timeout);
             return 0;
         } else {
             return 0;
@@ -411,7 +411,7 @@ size_t send_packet_handler_mmsg::send(
     // Sends the eob if requested
     if(eob_requested) {
         modified_metadata.end_of_burst = true;
-        // send_eob_packet(metadata, timeout);
+        send_eob_packet(metadata, timeout);
     }
 
     // Actual number of samples to cache
