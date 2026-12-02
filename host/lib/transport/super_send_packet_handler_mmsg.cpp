@@ -201,20 +201,20 @@ void send_packet_handler_mmsg::expand_send_buffer_info(size_t new_size) {
 }
 
 int send_packet_handler_mmsg::check_fc_npackets(const size_t ch_i) {
-    if(!use_blocking_fc) [[likely]] {
+    // if(!use_blocking_fc) [[likely]] {
 
-        // Get the buffer level on the unit
-        uhd::time_spec_t device_time = _clock_sync->get_device_time();
-        int64_t buffer_level = ch_send_buffer_info_group[ch_i].buffer_level_manager.get_buffer_level(device_time);
+    //     // Get the buffer level on the unit
+    //     uhd::time_spec_t device_time = _clock_sync->get_device_time();
+    //     int64_t buffer_level = ch_send_buffer_info_group[ch_i].buffer_level_manager.get_buffer_level(device_time);
 
-        int num_packets_to_send = (int) std::ceil((_DEVICE_TARGET_NSAMPS - buffer_level) / ((double)_max_samples_per_packet));
+    //     int num_packets_to_send = (int) std::ceil((_DEVICE_TARGET_NSAMPS - buffer_level) / ((double)_max_samples_per_packet));
 
-        return num_packets_to_send;
+    //     return num_packets_to_send;
 
-    } else {
+    // } else {
         int64_t buffer_level = get_buffer_level_from_device(ch_i);
         return (int) std::ceil((blocking_setpoint - buffer_level) / ((double)_max_samples_per_packet));
-    }
+    // }
 }
 
 void send_packet_handler_mmsg::send_eob_packet(const uhd::tx_metadata_t &metadata, double timeout) {
