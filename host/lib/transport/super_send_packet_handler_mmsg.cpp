@@ -248,8 +248,6 @@ void send_packet_handler_mmsg::send_eob_packet(const uhd::tx_metadata_t &metadat
     uhd::tx_metadata_t eob_md = metadata;
     // Clears start of burst flag
     eob_md.start_of_burst = false;
-    // Sets the eof time so buffer tracking can account for time between sob and eob
-    buffer_level_manager.set_end_of_burst_time(uhd::time_spec_t::from_ticks(next_time_spec_samples, _sample_rate));
 
     // Record amount of samples dropped so that user may be informed of it if they start a new stream
     // Don't print warning about dropped samples here because it often results in umimportant warnings
@@ -388,14 +386,12 @@ size_t send_packet_handler_mmsg::send(
         int64_t buffer_level = buffer_level_manager.get_buffer_level(device_time);
 
         // If we are not mid reprime and the buffer level is below the target threshold
-        if( device_time > buffer_level_manager.peek_last_sob() && buffer_level  < _reprime_threshold) [[likely]] {
+        if( device_time > buffer_level_manager.newest_run_start() && buffer_level  < _reprime_threshold) [[likely]] {
 
             // Time to start a new pseudo burst to recover
             // It should usually be now + SEND_NOW_DELAY
             // It must not be earlier than when the FPGA is expecting the next packet to arrive
             uhd::time_spec_t reprime_time = std::max(device_time + SEND_NOW_DELAY, uhd::time_spec_t::from_ticks(next_time_spec_samples, _sample_rate));
-            // Update the buffer tracker to manage the new time
-            buffer_level_manager.recovery_prep(reprime_time);
             // Apply the start time for the new pseudo burst
             modified_metadata.has_time_spec = true;
             modified_metadata.time_spec = reprime_time;

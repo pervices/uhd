@@ -388,11 +388,6 @@ private:
             }
         }
 
-        // Sets the start of burst time used in buffer level calculations
-        if(metadata_.start_of_burst) {
-            buffer_level_manager.set_start_of_burst_time(time_spec_t::from_ticks(next_time_spec_samples - nsamps_in_cache, _sample_rate));
-        }
-
         for(int n = 0; n < num_packets; n++) {
             packet_header_infos[n].packet_type = vrt::if_packet_info_t::PACKET_TYPE_DATA;
             packet_header_infos[n].packet_count = (next_sequence_number + n) & 0xf;
@@ -551,6 +546,9 @@ private:
 
             ssize_t packets_sent_now;
 
+            // Whether the packets in this iteration were dropped instead of sent
+            bool packets_dropped = false;
+
             // Perform send if
             // Packets are in the future (drop normal packets that would arrive to late)
             // Always send start of burst or end of packets because they are needed for control
@@ -587,6 +585,7 @@ private:
 
                 // If packets and in the past, pretend the first packet of the set was sent
                 packets_sent_now = 1;
+                packets_dropped = true;
             }
 
             // Replace the -1 returned by sendmmsg on failure with the number of packets sent (0)
@@ -597,6 +596,8 @@ private:
             // Add the amount of packets sent for this set of sendmmsg to the count
             // This adds the last channel's count and assumes all channels sent correctly
             // Assuming success is not ideal, but proper error handling will have too much of a performance impact
+            // Index of the first packet of this iteration, used to get the timestamp of its first sample
+            const ssize_t first_packet_now = packets_sent;
             packets_sent += packets_sent_now;
 
             // Calculate the number of samples sent in this send
@@ -614,7 +615,13 @@ private:
             // Add the samples sent from this sendmmsg to the total for this function
             samples_sent += samples_sent_now;
 
-            buffer_level_manager.update((size_t) samples_sent_now);
+            // Record the samples that reached the device for buffer level calculations
+            // Dropped packets never reach the device. Blocking flow control reads the buffer level from the device instead
+            if(!packets_dropped && !use_blocking_fc && samples_sent_now > 0) [[likely]] {
+                // Timestamp of the first sample of this iteration, matching the tsf of packet first_packet_now
+                const int64_t first_sample_now = (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet) - (int64_t) nsamps_in_cache;
+                buffer_level_manager.record_sent(first_sample_now, (int64_t) samples_sent_now);
+            }
 
             // Get the current time for checking if a timeout occured
             clock_gettime(CLOCK_MONOTONIC_COARSE, &current_time);
@@ -633,22 +640,14 @@ private:
 
         // If a start of burst was requested and no samples were sent
         if(metadata_.start_of_burst && !samples_sent) [[unlikely]] {
-            // Remove the sob time for this send from the list of start of bursts
-            buffer_level_manager.pop_back_start_of_burst_time();
             // Add sob to cache to be used on the next attempt
             cached_sob = true;
             sob_time_cache = metadata_.time_spec;
         }
 
-        // NOTE: samples_sent here will be non 0 because of the dummy samples, if dummy samples are removed we will need a new way of checking if packets were send
-        // Mark when an end of burst was sent
         if(!is_eob_send) [[likely]] {
             return samples_sent;
         } else {
-            if(!samples_sent) {
-                // The EOB was not send, remove it from the list for buffer level calculations
-                buffer_level_manager.pop_back_end_of_burst_time();
-            }
             // EOB packets have a dummy sample, ignore them when reporting the number of samples sent
             return 0;
         }
