@@ -338,7 +338,7 @@ size_t send_packet_handler_mmsg::send(
             }
             return 0;
         } else if(metadata.end_of_burst) {
-            send_eob_packet(metadata, timeout);
+            // send_eob_packet(metadata, timeout);
             return 0;
         } else {
             return 0;
@@ -411,7 +411,7 @@ size_t send_packet_handler_mmsg::send(
     // Sends the eob if requested
     if(eob_requested) {
         modified_metadata.end_of_burst = true;
-        send_eob_packet(metadata, timeout);
+        // send_eob_packet(metadata, timeout);
     }
 
     // Actual number of samples to cache
