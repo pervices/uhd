@@ -8,14 +8,11 @@
 
 namespace uhd { namespace transport {
 
+// TODO: add bias based on the difference between the predicted buffer level
 /**
  * Predicts the number of samples in the device's buffer without reading it from the device.
  *
- * Every sample sent to the device has a timestamp, and the device plays each sample at its timestamp (late
- * packets are dropped by UHD or the device). So the tracker only records which samples were sent, as runs of
- * consecutive timestamps, and treats every recorded sample whose timestamp is before the current device time as
- * played. A gap between runs (between bursts, or left by a later time spec) is a period where nothing plays.
- * Start and end of burst do not need to be recorded.
+ * Requires that the FPGA play every packet at it's timestamp and drops late packets.
  *
  * All calls must be made from the same thread.
  */
@@ -35,15 +32,16 @@ public:
      * Only record samples that were actually sent: not dropped packets, and not samples that failed to send.
      *
      * \param first_sample timestamp of the first sample sent, in samples at the sample rate
-     * \param nsamps number of consecutive samples sent, starting at first_sample
+     * \param nsamps number of samples sent. Must be a continuous batch starting from first_sample
      */
     void record_sent( const int64_t first_sample, const int64_t nsamps );
 
     /**
      * Get the predicted number of samples in the device's buffer.
      *
-     * \param now The current device time. A time earlier than one already used is treated as the latest time used,
-     * since get_device_time() can step back slightly when the host/device offset is corrected.
+     * \param now The time a packet sent now would arrive at the device time. A time earlier than one already
+     * used is treated as the latest time used, since get_device_time() can step back slightly when the
+     * host/device offset is corrected.
      * \return Predicted number of samples in the buffer
      */
     int64_t get_buffer_level( const uhd::time_spec_t & now );
