@@ -545,7 +545,11 @@ private:
                 continue;
             }
 
-            ssize_t packets_sent_now;
+            // Packets sent by this pass of the send loop. Uses the channel that sent the most
+            // It must use the channel that sent the most to simultaneously avoid:
+            //     -Timing issues resend attempts would cause
+            //     -Duplicate samples
+            ssize_t packets_sent_now = std::numeric_limits<ssize_t>::min();
 
             // Whether the packets in this iteration were dropped instead of sent
             bool packets_dropped_this_send = false;
@@ -562,16 +566,17 @@ private:
                 /* Packet does not have a timestamp*/ !packet_header_infos[packets_sent].has_tsf ||
                 /* Blocking flow control is in use */ use_blocking_fc
             ) {
-                packets_sent_now = 0;
-
                 for(size_t ch_i = 0; ch_i < _NUM_CHANNELS; ch_i++) {
                     // Send packets
-                    packets_sent_now = sendmmsg(send_sockets[ch_i], &ch_send_buffer_info_group[ch_i].msgs[packets_sent], packets_to_send_now, MSG_CONFIRM);
+                    ssize_t packets_sent_now_ch = sendmmsg(send_sockets[ch_i], &ch_send_buffer_info_group[ch_i].msgs[packets_sent], packets_to_send_now, MSG_CONFIRM);
+
+                    // Keep the highest count of any channel so far
+                    packets_sent_now = std::max(packets_sent_now, packets_sent_now_ch);
 
                     // Record if an error occured
                     // The performance impact of proper error handling is to large
                     // Instead cache the first time an error occured for later
-                    if(packets_sent_now < 0 && sendmmsg_errno == 0) [[unlikely]] {
+                    if(packets_sent_now_ch < 0 && sendmmsg_errno == 0) [[unlikely]] {
                         sendmmsg_errno = errno;
                         clock_gettime(CLOCK_MONOTONIC_COARSE, &sendmmsg_failure_time);
                     }
@@ -594,9 +599,6 @@ private:
                 packets_sent_now = 0;
             }
 
-            // Add the amount of packets sent for this set of sendmmsg to the count
-            // This adds the last channel's count and assumes all channels sent correctly
-            // Assuming success is not ideal, but proper error handling will have too much of a performance impact
             // Index of the first packet of this iteration, used to get the timestamp of its first sample
             const ssize_t first_packet_now = packets_sent;
             // Record packets were sent for samples sent calculations
