@@ -346,7 +346,8 @@ private:
         const uhd::tx_metadata_t &metadata_,
         const double timeout,
         // TODO: split sending the eob packets into their own function to be less spaghetti
-        // Call this function for sending eob packet (which only contains dummy samples)
+        // Set when attempting to send and EOB
+        // Only send dummy samples with is_eob_send, the FPGA will drop them
         const bool is_eob_send = false
     ) {
 
@@ -547,7 +548,7 @@ private:
             ssize_t packets_sent_now;
 
             // Whether the packets in this iteration were dropped instead of sent
-            bool packets_dropped = false;
+            bool packets_dropped_this_send = false;
 
             // Perform send if
             // Packets are in the future (drop normal packets that would arrive to late)
@@ -583,9 +584,9 @@ private:
                 // The user can detect this occured while streaming because it will trigger an underflow.
                 dropped_packets = true;
 
-                // If packets and in the past, pretend the first packet of the set was sent
+                // If the first packet is in the past, pretend it was sent to external programs but skip sending it.
                 packets_sent_now = 1;
-                packets_dropped = true;
+                packets_dropped_this_send = true;
             }
 
             // Replace the -1 returned by sendmmsg on failure with the number of packets sent (0)
@@ -593,11 +594,9 @@ private:
                 packets_sent_now = 0;
             }
 
-            // Add the amount of packets sent for this set of sendmmsg to the count
-            // This adds the last channel's count and assumes all channels sent correctly
-            // Assuming success is not ideal, but proper error handling will have too much of a performance impact
             // Index of the first packet of this iteration, used to get the timestamp of its first sample
             const ssize_t first_packet_now = packets_sent;
+            // Record packets were sent for samples sent calculations
             packets_sent += packets_sent_now;
 
             // Calculate the number of samples sent in this send
@@ -616,8 +615,10 @@ private:
             samples_sent += samples_sent_now;
 
             // Record the samples that reached the device for buffer level calculations
-            // Dropped packets never reach the device. Blocking flow control reads the buffer level from the device instead
-            if(!packets_dropped && !use_blocking_fc && samples_sent_now > 0) [[likely]] {
+            // Skip adding dropped samples
+            // Skip for blocking flow control reads the buffer level from the device instead
+            // Skip if EOB
+            if(!packets_dropped_this_send && !use_blocking_fc && samples_sent_now > 0 && !is_eob_send) [[likely]] {
                 // Timestamp of the first sample of this iteration, matching the tsf of packet first_packet_now
                 const int64_t first_sample_now = (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet) - (int64_t) nsamps_in_cache;
                 buffer_level_manager.record_sent(first_sample_now, (int64_t) samples_sent_now);
