@@ -368,7 +368,7 @@ int UHD_SAFE_MAIN(int argc, char *argv[]){
     }
 
     std::vector<std::complex<float> > tx_buff(tx_samples_per_trigger);
-    std::vector<std::complex<float> *> tx_buffs(channel_nums.size(), &tx_buff.front());
+    std::vector<std::complex<float> *> tx_buffs(channel_nums.size(), tx_buff.data());
 
     if(use_tx) {
         //Fill up the buffer. The same data should be sent for every pulse
