@@ -31,7 +31,8 @@ public:
      * Record samples that were sent to the device.
      * Only record samples that were actually sent: not dropped packets, and not samples that failed to send.
      *
-     * \param first_sample timestamp of the first sample sent, in samples at the sample rate
+     * \param first_sample timestamp of the first sample sent in the batch to record, in samples at the
+     * sample rate.
      * \param nsamps number of samples sent. Must be a continuous batch starting from first_sample
      */
     void record_sent( const int64_t first_sample, const int64_t nsamps );
@@ -67,8 +68,14 @@ private:
     // than the end of the previous send. So only the oldest run can be partly played.
     std::deque<run> runs;
 
-    // Total number of samples in runs
-    int64_t samples_in_runs = 0;
+    /**
+     * Number of samples in runs that are fully or partially in the buffer
+     *
+     * This could be calculated by adding runs but to avoid needing to add up every run
+     * every time we increase this count when adding samples, and remove after a run
+     * finishes.
+     */
+    int64_t samples_in_buffered_runs = 0;
 
     // Start of the newest run. Kept after the run itself has played and been removed
     int64_t newest_start = 0;
