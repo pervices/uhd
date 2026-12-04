@@ -1,111 +1,83 @@
-// Copyright 2023-2024 Per Vices Corporation
+// Copyright 2023-2026 Per Vices Corporation
 
 #include <uhdlib/transport/buffer_tracker.hpp>
 
+#include <uhd/utils/log.hpp>
+
+#include <algorithm>
+
 namespace uhd { namespace transport {
-
-// Used to track the buffer level
-// Everything else should only be called from the same thread
-
-void buffer_tracker::set_sample_rate( const double rate ) {
-    nominal_sample_rate = rate;
-}
-
-// Sets the time when this burst ends
-void buffer_tracker::set_start_of_burst_time( const uhd::time_spec_t & sob ) {
-    blank_period_stop.push_back(sob);
-
-    first_sob_set = true;
-    lastest_sob = sob;
-}
-
-// Sets the time when this burst ends
-void buffer_tracker::pop_back_start_of_burst_time() {
-    blank_period_stop.pop_back();
-}
-
-// Sets the time when streaming begins
-void buffer_tracker::set_end_of_burst_time( const uhd::time_spec_t & eob ) {
-    // Skip setting eob time if no sob has been issued
-    if(!first_sob_set) {
-        return;
-    }
-    // Record the start of a new blanking period
-    blank_period_start.push_back(eob);
-}
-// Sets the time when this burst ends
-void buffer_tracker::pop_back_end_of_burst_time() {
-    return blank_period_start.pop_back();
-}
-
-// Gets the predicted buffer level at the time requested
-int64_t buffer_tracker::get_buffer_level( const uhd::time_spec_t & now ) {
-
-    int64_t blank_periods_to_remove = 0;
-    for(uint64_t n = 0; (n < blank_period_stop.size()); n++) {
-        // Don't process blank periods in the future
-        if(blank_period_stop[n] >= now) {
-            break;
-        }
-
-        // Add past blank periods to the blanked time total
-        blanked_time+= (blank_period_stop[n] - blank_period_start[n]);
-        blank_periods_to_remove++;
-    }
-    //Removed past blank periods from the list of future/current blank periods
-    if(blank_periods_to_remove > 0) {
-        blank_period_start.erase(blank_period_start.begin(), blank_period_start.begin() + blank_periods_to_remove);
-        blank_period_stop.erase(blank_period_stop.begin(), blank_period_stop.begin() + blank_periods_to_remove);
-    }
-
-    // How much time has been spent in the current blank period
-    uhd::time_spec_t partial_blank_period;
-    if(blank_period_start.size() > 0) {
-        if(now > blank_period_start[0]) {
-            partial_blank_period = now - blank_period_start[0];
-        }
-    } else {
-        // There are no blank periods waiting
-        partial_blank_period = uhd::time_spec_t(0.0);
-    }
-
-
-    uhd::time_spec_t time_streaming = now - blanked_time - partial_blank_period;
-    uint64_t samples_consumed = (uint64_t)(time_streaming.get_full_secs() * nominal_sample_rate) + (uint64_t)(time_streaming.get_frac_secs() * nominal_sample_rate);
-    if(samples_consumed > total_samples_sent) {
-        return 0;
-    } else {
-        int64_t predicted_buffer_level = int64_t(total_samples_sent - samples_consumed);
-        return std::max(predicted_buffer_level, (int64_t) 0);
-    }
-}
-
-void buffer_tracker::update( const uint64_t samples_sent ) {
-    total_samples_sent += samples_sent;
-}
-
-
-void buffer_tracker::recovery_prep( const uhd::time_spec_t & next_packet ) {
-    // Clear the buffer tracker for repriming
-    total_samples_sent = 0;
-    first_sob_set = false;
-    blank_period_start = { uhd::time_spec_t(0.0) };
-    blank_period_stop.clear();
-    blanked_time = uhd::time_spec_t(0.0);
-
-    // Apply the new pseudo start of burst time
-    set_start_of_burst_time(next_packet);
-}
-
-uhd::time_spec_t buffer_tracker::peek_last_sob() {
-    return lastest_sob;
-}
 
 buffer_tracker::buffer_tracker( const double rate )
 :
-nominal_sample_rate( rate ),
-blanked_time(0.0)
+nominal_sample_rate( rate )
 {
+}
+
+void buffer_tracker::set_sample_rate( const double rate ) {
+    nominal_sample_rate = rate;
+
+    // Recorded timestamps are in samples at the old rate, so they no longer mean anything
+    runs.clear();
+    samples_in_buffered_runs = 0;
+    newest_start = 0;
+    latest_now = std::numeric_limits<int64_t>::min();
+}
+
+void buffer_tracker::record_sent( const int64_t first_sample, const int64_t nsamps ) {
+    if(nsamps <= 0) [[unlikely]] {
+        return;
+    }
+
+    // Append to the current run if the next batch is at the end of the previous
+    if(!runs.empty() && first_sample == runs.back().end) [[likely]] {
+        runs.back().end += nsamps;
+
+    // Starts a new run: the first send, a new burst, a later time spec, a reprime, or after dropped packets
+    } else {
+        // Check if a new run overlaps with the previous one
+        // If it happens, either the timestamp rewind check in send_packet_handler_mmsg
+        // failed or something else is wrong. The overlapping samples are counted twice,
+        // so the prediction is too high until they have played.
+        // This should never happen. send_packet_handler_mmsg is meant to ignore
+        // timestamps that go backwards before reaching this.
+        if(!runs.empty() && first_sample < runs.back().end && !out_of_order_logged) [[unlikely]] {
+            out_of_order_logged = true;
+            UHD_LOG_ERROR("SEND", "Buffer tracker received samples timestamped before samples already sent. Predicted buffer level may be inaccurate.");
+        }
+        runs.push_back({first_sample, first_sample + nsamps});
+        newest_start = first_sample;
+    }
+
+    samples_in_buffered_runs += nsamps;
+}
+
+int64_t buffer_tracker::get_buffer_level( const uhd::time_spec_t & now ) {
+    // Get the device time in samples
+    // Treat old time as the latest time to avoid issues with non monotonic times
+    const int64_t now_sample = std::max((int64_t) now.to_ticks(nominal_sample_rate), latest_now);
+    latest_now = now_sample;
+
+    // Remove runs that have finished playing
+    while(!runs.empty() && runs.front().end <= now_sample) {
+        samples_in_buffered_runs -= runs.front().end - runs.front().start;
+        runs.pop_front();
+    }
+
+    if(runs.empty()) {
+        return 0;
+    }
+
+    // Subtract the number of samples played in a run that has been partially played.
+    // Runs are in timestamp order, so only the oldest run can be partly played
+    const run& oldest = runs.front();
+    const int64_t played = std::clamp<int64_t>(now_sample - oldest.start, 0, oldest.end - oldest.start);
+
+    return samples_in_buffered_runs - played;
+}
+
+uhd::time_spec_t buffer_tracker::newest_run_start() const {
+    return uhd::time_spec_t::from_ticks(newest_start, nominal_sample_rate);
 }
 
 }}

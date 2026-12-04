@@ -25,6 +25,8 @@
 
 // Standard Library
 #include <format>
+#include <algorithm>
+#include <limits>
 
 #define MIN_MTU 9000
 
@@ -161,6 +163,10 @@ private:
     struct timespec sendmmsg_failure_time;
     int sendmmsg_errno = 0;
 
+    // Calculates the predicted buffer level
+    // Shared by all channels, since every channel in a streamer sends the same number of samples at the same times
+    buffer_tracker buffer_level_manager;
+
     /**
      * Start of variables may be changed by other threads, and are needed by the main thread.
      * They usually need to be on their own cache line.
@@ -203,11 +209,6 @@ private:
         // Stores where the samples start for each packet
         std::vector<const void*> sample_data_start_for_packet;
 
-        // Calculates the predicted buffer level
-        // TODO: move buffer manager to super_send_packet_handler_mmsg
-        // It will be identical for every channel within a streamer
-        buffer_tracker buffer_level_manager;
-
         // Buffer used to store data before converting from wire format to CPU format. Unused if wire and CPU format match
         std::vector<int8_t> intermediate_send_buffer;
 
@@ -217,7 +218,7 @@ private:
          * \param vrt_header_size size of the vrt header
          * \param cache_size number of bytes in the sample cache
          */
-        ch_send_buffer_info(const size_t size, const size_t vrt_header_size, const size_t cache_size, const double rate);
+        ch_send_buffer_info(const size_t size, const size_t vrt_header_size, const size_t cache_size);
 
         // Resizes and clears the buffers to match packet_helper_buffer_size
         void resize_and_clear(size_t new_size);
@@ -308,8 +309,21 @@ private:
 
 private:
 
-    // Gets the number of samples that can be sent now (can be less than 0)
-    int check_fc_npackets(const size_t ch_i);
+    /**
+     * Get the number of packets that can be sent now based off current/send times
+     *
+     * NOTE: assumes all channels have the same number of samples
+     *
+     * \return How many packets to send to reach the target buffer level. Can be negative.
+     */
+    int check_fc_npackets();
+
+    /**
+     * Get the number of packets that can be sent now by reading the buffer level.
+     *
+     * \return How many packets to send to reach the target buffer level of the highest channel. Can be negative.
+     */
+    int check_blocking_npackets();
 
     void send_eob_packet(const uhd::tx_metadata_t &metadata, double timeout);
 
@@ -332,7 +346,8 @@ private:
         const uhd::tx_metadata_t &metadata_,
         const double timeout,
         // TODO: split sending the eob packets into their own function to be less spaghetti
-        // Call this function for sending eob packet (which only contains dummy samples)
+        // Set when attempting to send an EOB
+        // Only send dummy samples with is_eob_send, the FPGA will drop them
         const bool is_eob_send = false
     ) {
 
@@ -343,13 +358,6 @@ private:
 
         // Expands size of buffers used to store data to be sent
         expand_send_buffer_info(num_packets);
-
-        // Sets the start os burst time
-        if(metadata_.start_of_burst) {
-            for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-                ch_send_buffer_info_i.buffer_level_manager.set_start_of_burst_time(metadata_.time_spec);
-            }
-        }
 
         if(metadata_.has_time_spec) {
             // Convert the time spec to samples/round to the nearest sample
@@ -514,11 +522,11 @@ private:
             // The number of packets to send in the next sendmmsg commmand on all channels
             int packets_to_send_now = num_packets - packets_sent;
 
-            for(size_t ch_i = 0; ch_i < _NUM_CHANNELS; ch_i++) {
-                int packet_to_send_ch_i = check_fc_npackets(ch_i);
-                if(packets_to_send_now > packet_to_send_ch_i) {
-                    packets_to_send_now = packet_to_send_ch_i;
-                }
+            // Get the number of packets that can be sent
+            if(!use_blocking_fc) [[likely]] {
+                packets_to_send_now = std::min(check_fc_npackets(), packets_to_send_now);
+            } else {
+                packets_to_send_now = std::min(check_blocking_npackets(), packets_to_send_now);
             }
 
             // If the packet to send is end of burst always send it regardless of the buffer level
@@ -537,7 +545,14 @@ private:
                 continue;
             }
 
-            ssize_t packets_sent_now;
+            // Packets sent by this pass of the send loop. Uses the channel that sent the most
+            // It must use the channel that sent the most to simultaneously avoid:
+            //     -Timing issues resend attempts would cause
+            //     -Duplicate samples
+            ssize_t packets_sent_now = std::numeric_limits<ssize_t>::min();
+
+            // Whether the packets in this iteration were dropped instead of sent
+            bool packets_dropped_this_send = false;
 
             // Perform send if
             // Packets are in the future (drop normal packets that would arrive to late)
@@ -551,16 +566,17 @@ private:
                 /* Packet does not have a timestamp*/ !packet_header_infos[packets_sent].has_tsf ||
                 /* Blocking flow control is in use */ use_blocking_fc
             ) {
-                packets_sent_now = 0;
-
                 for(size_t ch_i = 0; ch_i < _NUM_CHANNELS; ch_i++) {
                     // Send packets
-                    packets_sent_now = sendmmsg(send_sockets[ch_i], &ch_send_buffer_info_group[ch_i].msgs[packets_sent], packets_to_send_now, MSG_CONFIRM);
+                    ssize_t packets_sent_now_ch = sendmmsg(send_sockets[ch_i], &ch_send_buffer_info_group[ch_i].msgs[packets_sent], packets_to_send_now, MSG_CONFIRM);
+
+                    // Keep the highest count of any channel so far
+                    packets_sent_now = std::max(packets_sent_now, packets_sent_now_ch);
 
                     // Record if an error occured
                     // The performance impact of proper error handling is to large
                     // Instead cache the first time an error occured for later
-                    if(packets_sent_now < 0 && sendmmsg_errno == 0) [[unlikely]] {
+                    if(packets_sent_now_ch < 0 && sendmmsg_errno == 0) [[unlikely]] {
                         sendmmsg_errno = errno;
                         clock_gettime(CLOCK_MONOTONIC_COARSE, &sendmmsg_failure_time);
                     }
@@ -573,8 +589,9 @@ private:
                 // The user can detect this occured while streaming because it will trigger an underflow.
                 dropped_packets = true;
 
-                // If packets and in the past, pretend the first packet of the set was sent
+                // If the first packet is in the past, pretend it was sent to external programs but skip sending it.
                 packets_sent_now = 1;
+                packets_dropped_this_send = true;
             }
 
             // Replace the -1 returned by sendmmsg on failure with the number of packets sent (0)
@@ -582,9 +599,9 @@ private:
                 packets_sent_now = 0;
             }
 
-            // Add the amount of packets sent for this set of sendmmsg to the count
-            // This adds the last channel's count and assumes all channels sent correctly
-            // Assuming success is not ideal, but proper error handling will have too much of a performance impact
+            // Index of the first packet of this iteration, used to get the timestamp of its first sample
+            const ssize_t first_packet_now = packets_sent;
+            // Record packets were sent for samples sent calculations
             packets_sent += packets_sent_now;
 
             // Calculate the number of samples sent in this send
@@ -602,8 +619,14 @@ private:
             // Add the samples sent from this sendmmsg to the total for this function
             samples_sent += samples_sent_now;
 
-            for(size_t ch_i = 0; ch_i < _NUM_CHANNELS; ch_i++) {
-                ch_send_buffer_info_group[ch_i].buffer_level_manager.update((size_t) samples_sent_now);
+            // Record the samples that reached the device for buffer level calculations
+            // Skip adding dropped samples
+            // Skip for blocking flow control reads the buffer level from the device instead
+            // Skip if EOB
+            if(!packets_dropped_this_send && !use_blocking_fc && samples_sent_now > 0 && !is_eob_send) [[likely]] {
+                // Timestamp of the first sample of this iteration, matching the tsf of packet first_packet_now
+                const int64_t first_sample_now = (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet) - (int64_t) nsamps_in_cache;
+                buffer_level_manager.record_sent(first_sample_now, (int64_t) samples_sent_now);
             }
 
             // Get the current time for checking if a timeout occured
@@ -623,26 +646,14 @@ private:
 
         // If a start of burst was requested and no samples were sent
         if(metadata_.start_of_burst && !samples_sent) [[unlikely]] {
-            // Remove the sob time for this send from the list of start of bursts
-            for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-                ch_send_buffer_info_i.buffer_level_manager.pop_back_start_of_burst_time();
-            }
             // Add sob to cache to be used on the next attempt
             cached_sob = true;
             sob_time_cache = metadata_.time_spec;
         }
 
-        // NOTE: samples_sent here will be non 0 because of the dummy samples, if dummy samples are removed we will need a new way of checking if packets were send
-        // Mark when an end of burst was sent
         if(!is_eob_send) [[likely]] {
             return samples_sent;
         } else {
-            if(!samples_sent) {
-                // The EOB was not send, remove it from the list for buffer level calculations
-                for(auto& ch_send_buffer_info_i : ch_send_buffer_info_group) {
-                    ch_send_buffer_info_i.buffer_level_manager.pop_back_end_of_burst_time();
-                }
-            }
             // EOB packets have a dummy sample, ignore them when reporting the number of samples sent
             return 0;
         }
