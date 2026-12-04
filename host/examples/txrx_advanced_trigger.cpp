@@ -957,9 +957,10 @@ int UHD_SAFE_MAIN(int argc, char *argv[]){
             tx_threads.emplace_back(tx_function, tx_streamers[ch], channel_nums[ch], std::cref(tx_buff), fundamental_period, init_time + uhd::time_spec_t(tx_sob), burst_increment, tx_burst_length[ch], total_samples);
         }
 
-        // Create the rx streamers. Each channel gets its own streamer to avoid conflicts in the number of samples
-        // Streamers are created here, one at a time, rather than inside the threads, to avoid creating several at once
-        // Creating a streamer enables its channel (trigger_configure left them disabled)
+        // Create the rx streamers. Each channel gets its own streamer to avoid conflicts in the number of samples.
+        // Creating a streamer enables its channel (trigger_configure left them disabled).
+        // Beware that many rx streamers with 1 channel each have worse performance than 1 streamer with many channels.
+        // In your program you may want to batch any channel expected to give the same number of samples to 1 streamer.
         std::vector<uhd::rx_streamer::sptr> rx_streamers;
         if(use_rx) {
             std::filesystem::create_directories(results_directory);
