@@ -283,7 +283,17 @@ private:
     // Used so we only log this once instead of spamming the log
     bool logged_time_spec_rewind = false;
 
-    bool dropped_packets = false;
+    // Statistics about packets dropped for being too late, reported on exit.
+    // Recorded instead of printed while streaming to avoid affecting performance
+    // Number of packets dropped
+    uint64_t dropped_packet_count = 0;
+    // How late the most late dropped packet would have arrived, in ticks of _TICK_RATE: the predicted arrival time
+    // minus its timestamp. Packets within drop_lead of being late are also dropped, so this can be negative
+    int64_t worst_drop_lateness = std::numeric_limits<int64_t>::min();
+    // Predicted device time when that packet was dropped, in ticks of _TICK_RATE
+    int64_t worst_drop_device_time = 0;
+    // Host time (CLOCK_MONOTONIC) when that packet was dropped, for matching with kernel trace tools
+    struct timespec worst_drop_host_time = {0, 0};
 
 public:
 
@@ -554,13 +564,16 @@ private:
             // Whether the packets in this iteration were dropped instead of sent
             bool packets_dropped_this_send = false;
 
+            // Time a packet sent now would arrive at the device, in ticks of _TICK_RATE
+            const int64_t arrival_time = _clock_sync->get_device_time().to_ticks(_TICK_RATE);
+
             // Perform send if
             // Packets are in the future (drop normal packets that would arrive to late)
             // Always send start of burst or end of packets because they are needed for control
             // Send packets without tsf since they don't have a set time
             // Also ignore send time in blocking fc mode since it doesn't apply
             if(
-                /* Packet is in the future*/ (int64_t)packet_header_infos[packets_sent].tsf >= ( _clock_sync->get_device_time().to_ticks(_TICK_RATE) + (int64_t)(drop_lead * _TICK_RATE) ) ||
+                /* Packet is in the future*/ (int64_t)packet_header_infos[packets_sent].tsf >= ( arrival_time + (int64_t)(drop_lead * _TICK_RATE) ) ||
                 /* Packet is start of burst */ packet_header_infos[packets_sent].sob ||
                 /* Packet is end of burst*/ packet_header_infos[packets_sent].eob ||
                 /* Packet does not have a timestamp*/ !packet_header_infos[packets_sent].has_tsf ||
@@ -584,10 +597,18 @@ private:
 
             // Drop packet to catch up. The dropped samples will be reported by the buffer level monitor
             } else {
-                // Set a flag to inform the user packets were skipped on exit.
+                // Record that packets were skipped, to inform the user on exit.
                 // Printing is done on exit to avoid performance impacts while streaming.
                 // The user can detect this occured while streaming because it will trigger an underflow.
-                dropped_packets = true;
+                dropped_packet_count++;
+
+                // Record the drop that was the most late
+                const int64_t lateness = arrival_time - (int64_t)packet_header_infos[packets_sent].tsf;
+                if(lateness > worst_drop_lateness) {
+                    worst_drop_lateness = lateness;
+                    worst_drop_device_time = arrival_time;
+                    clock_gettime(CLOCK_MONOTONIC, &worst_drop_host_time);
+                }
 
                 // If the first packet is in the past, pretend it was sent to external programs but skip sending it.
                 packets_sent_now = 1;

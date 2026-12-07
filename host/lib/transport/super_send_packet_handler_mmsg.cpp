@@ -116,8 +116,15 @@ send_packet_handler_mmsg::~send_packet_handler_mmsg(void){
         }
     }
 
-    if(dropped_packets) {
-        UHD_LOG_WARNING("SEND_PACKET_HANDLER", "Send fell behind and dropped packets to catch up while it was streaming.");
+    if(dropped_packet_count) {
+        char details[256];
+        snprintf(details, sizeof(details),
+            "Dropped packets: %lu. Most late: %.1fus late, at device time %.6fs, host CLOCK_MONOTONIC %ld.%.9ld",
+            (unsigned long) dropped_packet_count,
+            (double) worst_drop_lateness / _TICK_RATE * 1e6,
+            (double) worst_drop_device_time / _TICK_RATE,
+            (long) worst_drop_host_time.tv_sec, (long) worst_drop_host_time.tv_nsec);
+        UHD_LOG_WARNING("SEND_PACKET_HANDLER", "Send fell behind and dropped packets to catch up while it was streaming. " + std::string(details));
     }
 
     if(sendmmsg_errno) {
