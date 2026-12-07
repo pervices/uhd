@@ -239,12 +239,6 @@ void clock_sync::loop_thread_fn( clock_sync *self ) {
             self->reset_time_diff_pid();
         }
 
-        // DEBUG: skip if already converged
-        // This will cause drift but rules out the possibility of clock sync cuasing UHD to think it sent late
-        if(self->is_synced()) {
-            continue;
-        }
-
         time_spec_t time_diff = self->time_diff_pidc.get_control_variable();
 
         // Start of fence to ensure that nothing get's reordered between getting the system time and sending the prediction
@@ -269,6 +263,12 @@ void clock_sync::loop_thread_fn( clock_sync *self ) {
         reply_failed = !reply_good;
 
         if (reply_good) {
+            // DEBUG: skip processing reply if already converged
+            // This will cause drift but rules out the possibility of clock sync cuasing UHD to think it sent late
+            if(self->is_synced()) {
+                continue;
+            }
+
             self->time_diff_process( tdr, host_prediction_time );
 
 #ifdef MEASURE_ACCURACY
