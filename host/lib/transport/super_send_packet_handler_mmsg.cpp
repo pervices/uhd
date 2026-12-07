@@ -125,6 +125,22 @@ send_packet_handler_mmsg::~send_packet_handler_mmsg(void){
             (double) worst_drop_device_time / _TICK_RATE,
             (long) worst_drop_host_time.tv_sec, (long) worst_drop_host_time.tv_nsec);
         UHD_LOG_WARNING("SEND_PACKET_HANDLER", "Send fell behind and dropped packets to catch up while it was streaming. " + std::string(details));
+
+        snprintf(details, sizeof(details),
+            "Stages before the most late drop: sendmmsg->fc %.1fus, fc %.1fus, fc->drop %.1fus, previous sendmmsg %.1fus",
+            worst_drop_sendmmsg_to_fc_ns / 1e3, worst_drop_fc_ns / 1e3, worst_drop_fc_to_drop_ns / 1e3, worst_drop_sendmmsg_ns / 1e3);
+        UHD_LOG_WARNING("SEND_PACKET_HANDLER", std::string(details));
+    }
+
+    {
+        char means[256];
+        snprintf(means, sizeof(means),
+            "Mean stage times: sendmmsg->fc %.2fus (%lu), fc %.2fus (%lu), fc->sendmmsg %.2fus (%lu), sendmmsg %.2fus (%lu)",
+            sendmmsg_to_fc_timing.mean_us(), (unsigned long) sendmmsg_to_fc_timing.count,
+            fc_timing.mean_us(), (unsigned long) fc_timing.count,
+            fc_to_sendmmsg_timing.mean_us(), (unsigned long) fc_to_sendmmsg_timing.count,
+            sendmmsg_timing.mean_us(), (unsigned long) sendmmsg_timing.count);
+        UHD_LOG_INFO("SEND_PACKET_HANDLER", std::string(means));
     }
 
     if(sendmmsg_errno) {

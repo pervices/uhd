@@ -295,6 +295,55 @@ private:
     // Host time (CLOCK_MONOTONIC) when that packet was dropped, for matching with kernel trace tools
     struct timespec worst_drop_host_time = {0, 0};
 
+    // Timing of the stages of the send loop, reported on exit. Debugging aid for finding host stalls
+    struct stage_timing {
+        // Sum of all durations, in ns
+        int64_t total_ns = 0;
+        // Number of durations added
+        uint64_t count = 0;
+        // Most recent duration, in ns
+        int64_t latest_ns = 0;
+
+        void add(const int64_t duration_ns) {
+            total_ns += duration_ns;
+            count++;
+            latest_ns = duration_ns;
+        }
+
+        double mean_us() const {
+            return count ? (double) total_ns / count / 1e3 : 0.0;
+        }
+    };
+    // From the end of a sendmmsg to the start of the next flow control check (crosses calls to send)
+    stage_timing sendmmsg_to_fc_timing;
+    // Each flow control check (check_fc_npackets or check_blocking_npackets)
+    stage_timing fc_timing;
+    // From the end of the flow control check to the start of sendmmsg
+    stage_timing fc_to_sendmmsg_timing;
+    // Each sendmmsg, on all channels
+    stage_timing sendmmsg_timing;
+    // End of the most recent sendmmsg, in ns of CLOCK_MONOTONIC
+    int64_t last_sendmmsg_end_ns = 0;
+    // Set after a sendmmsg, cleared once the next flow control check has been timed
+    bool sendmmsg_to_fc_pending = false;
+
+    // Stage timings at the drop that was the most late, in ns
+    // The most recent sendmmsg to flow control check, before the drop
+    int64_t worst_drop_sendmmsg_to_fc_ns = 0;
+    // The flow control check that preceded the drop
+    int64_t worst_drop_fc_ns = 0;
+    // From the end of that flow control check to the drop (where sendmmsg would have been)
+    int64_t worst_drop_fc_to_drop_ns = 0;
+    // The most recent sendmmsg, before the drop
+    int64_t worst_drop_sendmmsg_ns = 0;
+
+    // Current CLOCK_MONOTONIC time in ns
+    static inline int64_t monotonic_ns() {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (int64_t) ts.tv_sec * 1000000000 + ts.tv_nsec;
+    }
+
 public:
 
     void set_samp_rate(const double rate);
@@ -532,12 +581,23 @@ private:
             // The number of packets to send in the next sendmmsg commmand on all channels
             int packets_to_send_now = num_packets - packets_sent;
 
+            // Time from the end of the previous sendmmsg to this check. Only the first check after a sendmmsg,
+            // since later checks follow waiting for room in the buffer
+            const int64_t fc_start_ns = monotonic_ns();
+            if(sendmmsg_to_fc_pending) {
+                sendmmsg_to_fc_timing.add(fc_start_ns - last_sendmmsg_end_ns);
+                sendmmsg_to_fc_pending = false;
+            }
+
             // Get the number of packets that can be sent
             if(!use_blocking_fc) [[likely]] {
                 packets_to_send_now = std::min(check_fc_npackets(), packets_to_send_now);
             } else {
                 packets_to_send_now = std::min(check_blocking_npackets(), packets_to_send_now);
             }
+
+            const int64_t fc_end_ns = monotonic_ns();
+            fc_timing.add(fc_end_ns - fc_start_ns);
 
             // If the packet to send is end of burst always send it regardless of the buffer level
             if(is_eob_send) [[unlikely]] {
@@ -579,6 +639,9 @@ private:
                 /* Packet does not have a timestamp*/ !packet_header_infos[packets_sent].has_tsf ||
                 /* Blocking flow control is in use */ use_blocking_fc
             ) {
+                const int64_t sendmmsg_start_ns = monotonic_ns();
+                fc_to_sendmmsg_timing.add(sendmmsg_start_ns - fc_end_ns);
+
                 for(size_t ch_i = 0; ch_i < _NUM_CHANNELS; ch_i++) {
                     // Send packets
                     ssize_t packets_sent_now_ch = sendmmsg(send_sockets[ch_i], &ch_send_buffer_info_group[ch_i].msgs[packets_sent], packets_to_send_now, MSG_CONFIRM);
@@ -595,6 +658,10 @@ private:
                     }
                 }
 
+                last_sendmmsg_end_ns = monotonic_ns();
+                sendmmsg_timing.add(last_sendmmsg_end_ns - sendmmsg_start_ns);
+                sendmmsg_to_fc_pending = true;
+
             // Drop packet to catch up. The dropped samples will be reported by the buffer level monitor
             } else {
                 // Record that packets were skipped, to inform the user on exit.
@@ -608,6 +675,12 @@ private:
                     worst_drop_lateness = lateness;
                     worst_drop_device_time = arrival_time;
                     clock_gettime(CLOCK_MONOTONIC, &worst_drop_host_time);
+
+                    // The most recent duration of each stage leading up to this drop
+                    worst_drop_sendmmsg_to_fc_ns = sendmmsg_to_fc_timing.latest_ns;
+                    worst_drop_fc_ns = fc_timing.latest_ns;
+                    worst_drop_fc_to_drop_ns = monotonic_ns() - fc_end_ns;
+                    worst_drop_sendmmsg_ns = sendmmsg_timing.latest_ns;
                 }
 
                 // If the first packet is in the past, pretend it was sent to external programs but skip sending it.
