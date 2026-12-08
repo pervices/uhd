@@ -5,6 +5,7 @@
 #include <uhd/utils/log.hpp>
 
 #include <algorithm>
+#include <format>
 
 namespace uhd { namespace transport {
 
@@ -43,7 +44,9 @@ void buffer_tracker::record_sent( const int64_t first_sample, const int64_t nsam
         // timestamps that go backwards before reaching this.
         if(!runs.empty() && first_sample < runs.back().end && !out_of_order_logged) [[unlikely]] {
             out_of_order_logged = true;
-            UHD_LOG_ERROR("SEND", "Buffer tracker received samples timestamped before samples already sent. Predicted buffer level may be inaccurate.");
+            UHD_LOG_ERROR("SEND", std::format("Buffer tracker received samples timestamped before samples already sent. Predicted buffer level may be inaccurate. "
+                "DEBUG: new run [{}, {}), newest run [{}, {}), {} runs buffered, latest device time {} (all in samples). See SEND_TRACE for history",
+                first_sample, first_sample + nsamps, runs.back().start, runs.back().end, runs.size(), latest_now));
         }
         runs.push_back({first_sample, first_sample + nsamps});
         newest_start = first_sample;

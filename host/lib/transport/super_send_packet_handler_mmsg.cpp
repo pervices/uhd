@@ -116,6 +116,14 @@ send_packet_handler_mmsg::~send_packet_handler_mmsg(void){
         }
     }
 
+    // DEBUG: summary of overlaps found by the trace
+    if(trace_overlap_count) {
+        UHD_LOG_ERROR("SEND_TRACE", std::format("{} recorded batches overlapped earlier samples ({} overlapping samples in total) over {} send calls",
+            trace_overlap_count, trace_overlap_samples, trace_call_index));
+    } else {
+        UHD_LOG_INFO("SEND_TRACE", std::format("No overlapping batches over {} send calls", trace_call_index));
+    }
+
     if(dropped_packets) {
         UHD_LOG_WARNING("SEND_PACKET_HANDLER", "Send fell behind and dropped packets to catch up while it was streaming.");
     }
@@ -128,9 +136,26 @@ send_packet_handler_mmsg::~send_packet_handler_mmsg(void){
     }
 }
 
+void send_packet_handler_mmsg::dump_send_trace(const std::string& reason) {
+    if(trace_dumps_remaining <= 0) {
+        return;
+    }
+    trace_dumps_remaining--;
+
+    UHD_LOG_ERROR("SEND_TRACE", std::format("{}\nsamples per packet={}, packet nsamp multiple={}, rate={}, tick rate={}, dumps left={}\n{}",
+        reason, _max_samples_per_packet, _DEVICE_PACKET_NSAMP_MULTIPLE, _sample_rate, _TICK_RATE, trace_dumps_remaining, send_trace.format()));
+
+    send_trace.clear();
+}
+
 void send_packet_handler_mmsg::set_samp_rate(const double rate) {
     _sample_rate = rate;
     buffer_level_manager.set_sample_rate(rate);
+
+    // DEBUG: buffer_tracker forgets everything on a rate change, so the trace's overlap check must too.
+    // next_time_spec_samples is NOT rescaled here, which is logged so a stale value is visible in the history
+    trace_last_recorded_end = tx_send_trace::NONE;
+    trace(tx_send_trace::kind::set_rate, tx_send_trace::NONE, (int64_t) rate, tx_send_trace::NONE, uhd::tx_metadata_t());
 
     // Drop packets if they are within the lower of 20% of a buffer of being late and 40us
     // 40e-6 was chosen since it is extremely rare for packets to be over 35e-6 seconds late based on clock sync predictions
@@ -252,6 +277,7 @@ void send_packet_handler_mmsg::send_eob_packet(const uhd::tx_metadata_t &metadat
     // Record amount of samples dropped so that user may be informed of it if they start a new stream
     // Don't print warning about dropped samples here because it often results in umimportant warnings
     dropped_nsamps_in_cache = nsamps_in_cache;
+    trace(tx_send_trace::kind::eob, tx_send_trace::NONE, (int64_t) nsamps_in_cache, tx_send_trace::NONE, metadata);
 
     // Drop any samples in the cache, since otherwise they would be added to the next burst
     nsamps_in_cache = 0;
@@ -316,6 +342,11 @@ size_t send_packet_handler_mmsg::send(
     const uhd::tx_metadata_t &metadata,
     const double timeout
 ) {
+    // DEBUG: record what the caller asked for
+    trace_call_index++;
+    trace(tx_send_trace::kind::send_call, metadata.has_time_spec ? (int64_t) metadata.time_spec.to_ticks(_sample_rate) : tx_send_trace::NONE,
+        (int64_t) nsamps_to_send, tx_send_trace::NONE, metadata);
+
     // If no converter is required data will be written directly into buffs, otherwise it is written to an intermediate buffer
     const uhd::tx_streamer::buffs_type *send_buffer = (converter_used) ? prepare_intermediate_buffers_and_convert(sample_buffs, nsamps_to_send) : &sample_buffs;
 
@@ -341,6 +372,7 @@ size_t send_packet_handler_mmsg::send(
             else {
                 sob_time_cache = -1.0;
             }
+            trace(tx_send_trace::kind::sob_cached, metadata.has_time_spec ? (int64_t) metadata.time_spec.to_ticks(_sample_rate) : tx_send_trace::NONE, 0, tx_send_trace::NONE, metadata);
             return 0;
         } else if(metadata.end_of_burst) {
             send_eob_packet(metadata, timeout);
@@ -371,6 +403,7 @@ size_t send_packet_handler_mmsg::send(
     if(modified_metadata.start_of_burst && !modified_metadata.has_time_spec ) [[unlikely]] {
         modified_metadata.has_time_spec = true;
         modified_metadata.time_spec = _clock_sync->get_device_time() + SEND_NOW_DELAY;
+        trace(tx_send_trace::kind::auto_sob_time, (int64_t) modified_metadata.time_spec.to_ticks(_sample_rate), 0, tx_send_trace::NONE, modified_metadata);
 
     // Reprime if the buffer goes to low and the user did not specify a timestamp.
     // This causes a phase shift with respect to everything outside the streamer.
@@ -396,6 +429,7 @@ size_t send_packet_handler_mmsg::send(
             // Apply the start time for the new pseudo burst
             modified_metadata.has_time_spec = true;
             modified_metadata.time_spec = reprime_time;
+            trace(tx_send_trace::kind::reprime, (int64_t) reprime_time.to_ticks(_sample_rate), buffer_level, tx_send_trace::NONE, modified_metadata);
         }
     }
 
@@ -469,8 +503,12 @@ size_t send_packet_handler_mmsg::send(
     // Update number of samples in cache count
     nsamps_in_cache = previous_nsamps_in_cache - cached_samples_sent + actual_nsamples_to_cache;
 
+    // DEBUG: record what is returned and what is left in the cache for the next call
+    const size_t samples_returned = actual_samples_sent - cached_samples_sent + actual_nsamples_to_cache;
+    trace(tx_send_trace::kind::send_return, tx_send_trace::NONE, (int64_t) samples_returned, tx_send_trace::NONE, metadata);
+
     // Return number of samples actually sent
-    return actual_samples_sent - cached_samples_sent + actual_nsamples_to_cache;
+    return samples_returned;
 }
 
 void send_packet_handler_mmsg::setup_converter(const std::string& cpu_format, const std::string& wire_format, bool wire_little_endian) {

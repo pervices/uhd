@@ -16,6 +16,7 @@
 
 #include <uhdlib/usrp/common/clock_sync.hpp>
 #include <uhdlib/transport/buffer_tracker.hpp>
+#include <uhdlib/transport/tx_send_trace.hpp>
 #include <uhd/utils/log.hpp>
 #include <uhdlib/utils/performance_mode.hpp>
 #include <uhdlib/utils/pv_tx_async_msg_queue.hpp>
@@ -169,6 +170,20 @@ private:
     // Shared by all channels, since every channel in a streamer sends the same number of samples at the same times
     buffer_tracker buffer_level_manager;
 
+    // DEBUG: history of recent send events, dumped when samples overlapping already recorded samples are sent
+    tx_send_trace send_trace;
+    // DEBUG: number of send() calls so far, used to group trace events by call
+    uint64_t trace_call_index = 0;
+    // DEBUG: end (exclusive) of the last batch recorded in buffer_level_manager, in samples.
+    // Unlike buffer_tracker's runs this is kept after the samples have played, so overlaps with
+    // samples that already played are caught too (buffer_tracker only catches overlaps with runs still in the buffer)
+    int64_t trace_last_recorded_end = tx_send_trace::NONE;
+    // DEBUG: limits how many times the history is dumped, to avoid flooding the log
+    int trace_dumps_remaining = 10;
+    // DEBUG: total overlapping batches, printed on destruction
+    uint64_t trace_overlap_count = 0;
+    uint64_t trace_overlap_samples = 0;
+
     /**
      * Start of variables may be changed by other threads, and are needed by the main thread.
      * They usually need to be on their own cache line.
@@ -287,6 +302,32 @@ private:
 
     bool dropped_packets = false;
 
+    /**
+     * DEBUG: record an event in send_trace, filling in the fields common to every event
+     * from the handler's current state.
+     */
+    UHD_INLINE void trace(const tx_send_trace::kind type, const int64_t first_sample, const int64_t nsamps, const int64_t gap, const uhd::tx_metadata_t& md) {
+        send_trace.record({
+            .type = type,
+            .call_index = trace_call_index,
+            .device_time = (int64_t) _clock_sync->get_device_time().to_ticks(_sample_rate),
+            .next_time_spec_samples = (int64_t) next_time_spec_samples,
+            .nsamps_in_cache = (int64_t) nsamps_in_cache,
+            .first_sample = first_sample,
+            .nsamps = nsamps,
+            .gap = gap,
+            .sob = md.start_of_burst,
+            .eob = md.end_of_burst,
+            .has_time_spec = md.has_time_spec,
+        });
+    }
+
+    /**
+     * DEBUG: log the trace history (oldest first) then clear it, so the next dump only has new events.
+     * Does nothing after trace_dumps_remaining reaches 0.
+     */
+    void dump_send_trace(const std::string& reason);
+
 public:
 
     void set_samp_rate(const double rate);
@@ -384,6 +425,7 @@ private:
                         next_send_time.get_full_secs(), next_frac_secs));
                 }
                 logged_time_spec_rewind = true;
+                trace(tx_send_trace::kind::rewind_rejected, (int64_t) metadata_.time_spec.to_ticks(_sample_rate), (int64_t) time_spec_samples, tx_send_trace::NONE, metadata_);
 
             // Update the record of the last time a time spec was provided if it is valid
             } else {
@@ -595,6 +637,12 @@ private:
                 // If the first packet is in the past, pretend it was sent to external programs but skip sending it.
                 packets_sent_now = 1;
                 packets_dropped_this_send = true;
+
+                // DEBUG: the dropped packet's first sample has the same timestamp formula as the recorded batches below
+                trace(tx_send_trace::kind::batch_dropped,
+                    (int64_t) next_time_spec_samples + (packets_sent * _max_samples_per_packet),
+                    (packets_sent + 1 == num_packets) ? (int64_t) samples_in_last_packet : (int64_t) _max_samples_per_packet,
+                    tx_send_trace::NONE, metadata_);
             }
 
             // Replace the -1 returned by sendmmsg on failure with the number of packets sent (0)
@@ -629,7 +677,25 @@ private:
             if(!packets_dropped_this_send && !use_blocking_fc && samples_sent_now > 0 && !is_eob_send) [[likely]] {
                 // Timestamp of the first sample of this iteration, matching the tsf of packet first_packet_now
                 const int64_t first_sample_now = (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet);
+
+                // DEBUG: negative gap = these samples overlap samples already recorded
+                const int64_t gap = (trace_last_recorded_end == tx_send_trace::NONE) ? tx_send_trace::NONE : first_sample_now - trace_last_recorded_end;
+                trace(tx_send_trace::kind::batch_recorded, first_sample_now, (int64_t) samples_sent_now, gap, metadata_);
+                if(gap != tx_send_trace::NONE && gap < 0) [[unlikely]] {
+                    trace_overlap_count++;
+                    trace_overlap_samples += (uint64_t) std::min<int64_t>(-gap, (int64_t) samples_sent_now);
+                    dump_send_trace(std::format("batch [{}, {}) overlaps the previous recorded batch, which ended at {} (overlap {} samples, packets {}..{} of {} in this send_multiple_packets, nsamps_in_cache={}, tsf of first packet={} ticks)",
+                        first_sample_now, first_sample_now + (int64_t) samples_sent_now, trace_last_recorded_end, -gap,
+                        first_packet_now, packets_sent - 1, num_packets, nsamps_in_cache, packet_header_infos[first_packet_now].tsf));
+                }
+                trace_last_recorded_end = first_sample_now + (int64_t) samples_sent_now;
+
                 buffer_level_manager.record_sent(first_sample_now, (int64_t) samples_sent_now);
+            } else if(!packets_dropped_this_send && samples_sent_now > 0) {
+                // DEBUG: EOB/blocking fc batches are not given to buffer_level_manager, but record them so the history is complete
+                trace(tx_send_trace::kind::batch_not_recorded,
+                    (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet),
+                    (int64_t) samples_sent_now, tx_send_trace::NONE, metadata_);
             }
 
             // Get the current time for checking if a timeout occured
@@ -652,6 +718,7 @@ private:
             // Add sob to cache to be used on the next attempt
             cached_sob = true;
             sob_time_cache = metadata_.time_spec;
+            trace(tx_send_trace::kind::sob_cached, metadata_.has_time_spec ? (int64_t) metadata_.time_spec.to_ticks(_sample_rate) : tx_send_trace::NONE, 0, tx_send_trace::NONE, metadata_);
         }
 
         if(!is_eob_send) [[likely]] {
