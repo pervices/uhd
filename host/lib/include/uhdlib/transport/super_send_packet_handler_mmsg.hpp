@@ -147,8 +147,9 @@ protected:
      */
 
 private:
-    // The FPGA requires a timestampt always be present in packets. This is used to figureout the timestamp when not specified by the user
-    // The timestamp of the start of the next batch of samples
+    // The FPGA requires a timestamp to always be present in packets.
+    // This is the timestamp of the start of the next send if the user doesn't specify
+    // It is the raw timestamp of the next packet to send in samples
     size_t next_time_spec_samples = 0;
 
     // Number of samples cached between sends to account for _DEVICE_PACKET_NSAMP_MULTIPLE restriction
@@ -369,9 +370,10 @@ private:
             if(time_spec_samples < next_time_spec_samples) [[unlikely]] {
                 // Only from the message once
                 if(!logged_time_spec_rewind) {
-                    // The timestamp of the next packet minus samples in the cache
-                    // samples in the cache are removed to adjust it to match where the user's timestamp should be
-                    uhd::time_spec_t next_send_time = time_spec_t::from_ticks(next_time_spec_samples - nsamps_in_cache, _sample_rate);
+                    // The timestamp the caller's next sample should have been equal to or later than:
+                    //     the next sample to send plus the samples in the cache,
+                    //     since cached samples are sent before the caller's samples
+                    uhd::time_spec_t next_send_time = time_spec_t::from_ticks(next_time_spec_samples + nsamps_in_cache, _sample_rate);
 
                     // Get the fractional portion of the timestamp
                     // .substr(2) removes the leading 0.
@@ -383,7 +385,7 @@ private:
                 }
                 logged_time_spec_rewind = true;
 
-            // Update the record of the last time a time spec was provided if it is valid
+            // Set the timestamp for the start of the first packet of this batch
             } else {
                 next_time_spec_samples = time_spec_samples;
             }
@@ -398,7 +400,7 @@ private:
             packet_header_infos[n].has_tlr = false; // No trailer
             packet_header_infos[n].has_tsi = false; // No integer timestamp
             packet_header_infos[n].has_tsf = true; // Always include a fractional timestamp (in ticks of _TICK_RATE)
-            packet_header_infos[n].tsf = time_spec_t::from_ticks(next_time_spec_samples + (n * _max_samples_per_packet) - nsamps_in_cache, _sample_rate).to_ticks(_TICK_RATE);
+            packet_header_infos[n].tsf = time_spec_t::from_ticks(next_time_spec_samples + (n * _max_samples_per_packet), _sample_rate).to_ticks(_TICK_RATE);
             packet_header_infos[n].sob = (n == 0) && metadata_.start_of_burst;
             packet_header_infos[n].eob     = metadata_.end_of_burst;
             packet_header_infos[n].fc_ack  = false; // Is not a flow control packet
@@ -625,7 +627,7 @@ private:
             // Skip if EOB
             if(!packets_dropped_this_send && !use_blocking_fc && samples_sent_now > 0 && !is_eob_send) [[likely]] {
                 // Timestamp of the first sample of this iteration, matching the tsf of packet first_packet_now
-                const int64_t first_sample_now = (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet) - (int64_t) nsamps_in_cache;
+                const int64_t first_sample_now = (int64_t) next_time_spec_samples + (first_packet_now * _max_samples_per_packet);
                 buffer_level_manager.record_sent(first_sample_now, (int64_t) samples_sent_now);
             }
 
