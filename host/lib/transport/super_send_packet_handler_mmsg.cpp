@@ -390,8 +390,9 @@ size_t send_packet_handler_mmsg::send(
 
             // Time to start a new pseudo burst to recover
             // It should usually be now + SEND_NOW_DELAY
-            // It must not be earlier than when the FPGA is expecting the next packet to arrive
-            uhd::time_spec_t reprime_time = std::max(device_time + SEND_NOW_DELAY, uhd::time_spec_t::from_ticks(next_time_spec_samples, _sample_rate));
+            // It must not be earlier than when the FPGA is expecting the next packet to arrive.
+            // reprime_time is the time of the caller's first sample, which comes after the cached samples
+            uhd::time_spec_t reprime_time = std::max(device_time + SEND_NOW_DELAY, uhd::time_spec_t::from_ticks(next_time_spec_samples + nsamps_in_cache, _sample_rate));
             // Apply the start time for the new pseudo burst
             modified_metadata.has_time_spec = true;
             modified_metadata.time_spec = reprime_time;
