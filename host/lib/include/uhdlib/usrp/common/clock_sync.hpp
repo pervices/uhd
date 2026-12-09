@@ -203,7 +203,7 @@ private:
         // Set convergence flag to false to indicate the process has been restarted
         is_converged.store(false, std::memory_order_relaxed);
 
-        // Fence to ensure the is_converged flag is set before marking that the resync request has been processed
+        // Release store to ensure the is_converged flag is set before marking that the resync request has been processed
         resync_requested.store(false, std::memory_order_release);;
     }
 
@@ -213,7 +213,11 @@ public:
      * @return True if the host and device clocks are synchronized
      */
     inline bool is_synced() {
-        return is_converged.load(std::memory_order_relaxed) && !resync_requested.load(std::memory_order_relaxed);
+        // resync_requested must be loaded before is_converged. resync_acknowledge() clears is_converged before clearing
+        // resync_requested (release), so a reader that sees the request cleared (acquire) also sees is_converged cleared.
+        // Acquire on is_converged pairs with its release store in time_diff_process(), so a reader that sees the clocks
+        // as synced also sees the time_diff and sync_count written before they became synced
+        return !resync_requested.load(std::memory_order_acquire) && is_converged.load(std::memory_order_acquire);
     }
 
     /**
