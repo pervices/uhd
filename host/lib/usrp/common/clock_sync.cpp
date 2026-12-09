@@ -51,7 +51,7 @@ clock_sync::~clock_sync() {
 }
 
 // Wait for convergence
-void clock_sync::wait_for_sync() {
+void clock_sync::wait_for_sync(double timeout) {
     for(
         time_spec_t time_then = uhd::get_system_time(),
             time_now = time_then
@@ -60,7 +60,7 @@ void clock_sync::wait_for_sync() {
             ;
         time_now = uhd::get_system_time()
     ) {
-        if ( (time_now - time_then).get_full_secs() > 20 ) {
+        if ( (time_now - time_then).get_full_secs() > timeout ) {
             UHD_LOG_ERROR("CLOCK_SYNC", "Clock domain synchronization taking unusually long. Are there more than 1 applications controlling the device?");
             throw std::runtime_error( "Clock domain synchronization taking unusually long. Are there more than 1 applications controlling the device?" );
         }
