@@ -218,9 +218,12 @@ public:
 
     /**
      * Waits until the clocks are synced
+     *
+     * @param timeout The timeout in seconds.
+     *
      * @throws std::runtime_error Waiting for clock sync has timed out
      */
-    void wait_for_sync();
+    void wait_for_sync(double timeout = 20);
 
     /**
      * Tells this that setting time has been initiated.
