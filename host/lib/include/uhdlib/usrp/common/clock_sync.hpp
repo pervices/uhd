@@ -277,7 +277,7 @@ public:
 
         do {
             // Waits for clock sync
-            if(!is_synced()) [[likely]] {
+            if(!is_synced()) [[unlikely]] {
                 wait_for_sync();
             }
 
