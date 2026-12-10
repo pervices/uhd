@@ -569,10 +569,11 @@ int UHD_SAFE_MAIN(int argc, char* argv[])
     const std::vector<size_t> affinity = {0, 1, 2};
     uhd::set_thread_affinity(affinity);
 
+    elevate_priority = priority == "high";
+
     // DEBUG: we have been testing without elevate_priority so prevent it for consistent tests
     // The manual affinity additions have not been set up for using elevated priority
     assert(elevate_priority == false);
-    elevate_priority = priority == "high";
 
     // Random number of samples?
     if (vm.count("random")) {
