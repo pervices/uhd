@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <thread>
+#include <cassert>
 
 namespace po = boost::program_options;
 using namespace std::chrono_literals;
@@ -228,6 +229,9 @@ void benchmark_tx_rate(uhd::usrp::multi_usrp::sptr usrp,
     double tx_delay,
     bool random_nsamps = false)
 {
+    // DEBUG: always run on core 3
+    const std::vector<size_t> affinity(1, 3);
+    uhd::set_thread_affinity(affinity);
     if (elevate_priority) {
         uhd::set_thread_priority_safe();
         uhd::set_thread_affinity_round_robin();
@@ -561,6 +565,13 @@ int UHD_SAFE_MAIN(int argc, char* argv[])
         return ~0;
     }
 
+    // DEBUG: avoid core 3, which will be used by send
+    const std::vector<size_t> affinity = {0, 1, 2};
+    uhd::set_thread_affinity(affinity);
+
+    // DEBUG: we have been testing without elevate_priority so prevent it for consistent tests
+    // The manual affinity additions have not been set up for using elevated priority
+    assert(elevate_priority == false);
     elevate_priority = priority == "high";
 
     // Random number of samples?
