@@ -70,7 +70,7 @@ namespace uhd {
         // Fence to ensure this thread is updating message_writes_completed
         _mm_lfence();
         while(messages[message_location].message_writes_completed <= messages_read) {
-            if(timeout_time > uhd::get_system_time()) {
+            if(uhd::get_system_time() > timeout_time) {
                 // Return an error indicating the timeout expired (asme as recvmmsg)
                 return EAGAIN;
             }
