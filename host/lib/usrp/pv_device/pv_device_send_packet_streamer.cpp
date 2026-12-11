@@ -20,6 +20,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <sched.h>
 #include <sys/file.h>
 
 using namespace uhd;
@@ -59,6 +60,18 @@ _stop_buffer_monitor( false ),
 _channel_locks(channel_locks),
 _iface(iface)
 {
+    // Record the CPUs the constructing thread may run on, for the buffer monitor thread (see _monitor_cpu_affinity).
+    // Left empty if they can't be read, in which case the monitor keeps the affinity it inherits
+    cpu_set_t constructing_thread_cpus;
+    CPU_ZERO(&constructing_thread_cpus);
+    if (sched_getaffinity(0, sizeof(constructing_thread_cpus), &constructing_thread_cpus) == 0) {
+        for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+            if (CPU_ISSET(cpu, &constructing_thread_cpus)) {
+                _monitor_cpu_affinity.push_back((size_t) cpu);
+            }
+        }
+    }
+
     // Attempt to lock each channel used by the streamer. If the channel is already locked, an error will be printed but the program will continue incase this is intentional behaviour by the user
     for (size_t n = 0; n < channels.size(); n++) {
         int lock_fd = _channel_locks[channels[n]];
@@ -295,6 +308,8 @@ void pv_device_send_packet_streamer::check_matching_rates() {
 void pv_device_send_packet_streamer::buffer_monitor_loop( pv_device_send_packet_streamer *self ) {
     // This is not time sensitive, remove thread priority
     uhd::set_thread_priority_safe(0, false);
+    // Move off the sending thread's CPU, which this thread inherited from the send() call that started it
+    uhd::set_thread_affinity(self->_monitor_cpu_affinity);
 
     for( ; ! self->_stop_buffer_monitor.load(std::memory_order_relaxed); ) {
 

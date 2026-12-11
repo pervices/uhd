@@ -196,6 +196,13 @@ private:
     /** @brief Background thread that monitors buffer level and overflow state. */
     std::thread _buffer_monitor_thread;
 
+    /**
+     * @brief CPUs the buffer monitor thread runs on: those of the thread that constructed the streamer.
+     * The monitor is started by the first send(), so without this it would inherit the affinity of the sending
+     * thread, which may be pinned to a CPU dedicated to sending.
+     */
+    std::vector<size_t> _monitor_cpu_affinity;
+
     /** @brief SFP overflow counter value captured at streamer initialization. */
     uint16_t _sfp_oflow_start;
 

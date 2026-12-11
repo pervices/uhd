@@ -228,6 +228,9 @@ void benchmark_tx_rate(uhd::usrp::multi_usrp::sptr usrp,
     double tx_delay,
     bool random_nsamps = false)
 {
+    // DEBUG: run the send thread alone on CPU 3. Done before the first send() so it never runs anywhere else
+    uhd::set_thread_affinity({3});
+
     if (elevate_priority) {
         uhd::set_thread_priority_safe();
         uhd::set_thread_affinity_round_robin();
@@ -579,6 +582,15 @@ int UHD_SAFE_MAIN(int argc, char* argv[])
     }
 
     elevate_priority = priority == "high";
+
+    // DEBUG: the send thread runs alone on CPU 3 (set at the start of benchmark_tx_rate). Every thread created from
+    // here on, including UHD's, inherits this affinity and stays on CPUs 0-2.
+    // Elevated priority pins threads round-robin, which would undo this, so it isn't supported in this build
+    if (elevate_priority) {
+        std::cerr << "DEBUG build: --priority high is not supported" << std::endl;
+        return EXIT_FAILURE;
+    }
+    uhd::set_thread_affinity({0, 1, 2});
 
     // Random number of samples?
     if (vm.count("random")) {
