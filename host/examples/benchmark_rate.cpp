@@ -300,6 +300,20 @@ void benchmark_tx_rate_async_helper(uhd::tx_streamer::sptr tx_stream,
     uhd::async_metadata_t async_md;
     bool exit_flag = false;
 
+    // Prints an underflow or overflow reported by the device, with the device time it was detected at.
+    // The device's counters are polled, so that time is when the poll that found the new count was answered:
+    // the event itself happened between the previous poll and that one
+    const auto print_event = [&](const char* event_name) {
+        if (async_md.has_time_spec) {
+            UHD_LOGGER_WARNING("BENCHMARK_RATE")
+                << std::format("[{}] {} on channel {} detected at device time {:.6f} s", NOW(), event_name,
+                       async_md.channel, async_md.time_spec.get_real_secs());
+        } else {
+            UHD_LOGGER_WARNING("BENCHMARK_RATE")
+                << std::format("[{}] {} on channel {} detected", NOW(), event_name, async_md.channel);
+        }
+    };
+
     while (true) {
         if (burst_timer_elapsed) {
             exit_flag = true;
@@ -319,11 +333,14 @@ void benchmark_tx_rate_async_helper(uhd::tx_streamer::sptr tx_stream,
             case uhd::async_metadata_t::EVENT_CODE_UNDERFLOW:
             case uhd::async_metadata_t::EVENT_CODE_UNDERFLOW_IN_PACKET:
                 num_underruns++;
+                print_event("Underflow");
                 break;
 
+            // Per Vices devices report TX overflows as sequence errors
             case uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR:
             case uhd::async_metadata_t::EVENT_CODE_SEQ_ERROR_IN_BURST:
                 num_seq_errors++;
+                print_event("Overflow (sequence error)");
                 break;
 
             default:
