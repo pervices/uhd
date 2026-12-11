@@ -64,6 +64,12 @@ void stream_cmd_issuer::make_rx_stream_cmd_packet( const uhd::stream_cmd_t & cmd
 }
 
 void stream_cmd_issuer::issue_stream_command( stream_cmd_t stream_cmd ) {
+
+    // An exception should be thrown in case TX_RUNNING is used
+    if(!stream_cmd.stream_now && stream_cmd.trigger == uhd::stream_cmd_t::trigger_t::TX_RUNNING){
+        throw uhd::not_implemented_error("TX_RUNNING stream trigger is not implemented.");
+    }
+
     // The number of samples requested must be a multiple of a certain number, depending on the variant
     uint64_t original_nsamps_req = stream_cmd.num_samps;
     stream_cmd.num_samps = (original_nsamps_req / nsamps_multiple_rx) * nsamps_multiple_rx;
