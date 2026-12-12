@@ -64,6 +64,24 @@ void stream_cmd_issuer::make_rx_stream_cmd_packet( const uhd::stream_cmd_t & cmd
 }
 
 void stream_cmd_issuer::issue_stream_command( stream_cmd_t stream_cmd ) {
+
+    if(stream_cmd.trigger == uhd::stream_cmd_t::trigger_t::TX_RUNNING) {
+        // TX_RUNNING is only relevant if stream_now is enabled
+        if(stream_cmd.stream_now) {
+            // TX_RUNNING is not implemented on Per Vice's FPGAs
+            throw uhd::not_implemented_error("TX_RUNNING stream trigger is not implemented.");
+        }
+        // TX_RUNNING does nothing without stream_now as of 4.11.0.0-0-g0d7ed3b1
+        // Warn the user if they tried to use TX_RUNNING when it would have no effect
+        else {
+            UHD_LOG_WARNING(
+                "STREAM_CMD_ISSUER",
+                "TX_RUNNING was requested stream_now was not requested. TX_RUNNING will have no effect."
+                "Also TX_RUNNING is not implemented for Per Vices products."
+            );
+        }
+    }
+
     // The number of samples requested must be a multiple of a certain number, depending on the variant
     uint64_t original_nsamps_req = stream_cmd.num_samps;
     stream_cmd.num_samps = (original_nsamps_req / nsamps_multiple_rx) * nsamps_multiple_rx;
