@@ -68,15 +68,17 @@ void stream_cmd_issuer::issue_stream_command( stream_cmd_t stream_cmd ) {
     if(stream_cmd.trigger == uhd::stream_cmd_t::trigger_t::TX_RUNNING) {
         // TX_RUNNING is only relevant if stream_now is enabled
         if(stream_cmd.stream_now) {
+            constexpr std::string message = "TX_RUNNING stream trigger is not implemented.";
             // TX_RUNNING is not implemented on Per Vice's FPGAs
-            throw uhd::not_implemented_error("TX_RUNNING stream trigger is not implemented.");
+            UHD_LOG_ERROR("STREAM_CMD_ISSUER", message)
+            throw uhd::not_implemented_error(message);
         }
         // TX_RUNNING does nothing without stream_now as of 4.11.0.0-0-g0d7ed3b1
         // Warn the user if they tried to use TX_RUNNING when it would have no effect
         else {
             UHD_LOG_WARNING(
                 "STREAM_CMD_ISSUER",
-                "TX_RUNNING was requested stream_now was not requested. TX_RUNNING will have no effect."
+                "TX_RUNNING was requested stream_now was not requested. TX_RUNNING will have no effect. "
                 "Also TX_RUNNING is not implemented for Per Vices products."
             );
         }
