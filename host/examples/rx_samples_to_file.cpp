@@ -220,6 +220,7 @@ void recv_to_file(uhd::usrp::multi_usrp::sptr usrp,
     stream_cmd.num_samps  = size_t(num_requested_samples);
     stream_cmd.stream_now = rx_stream->get_num_channels() == 1;
     stream_cmd.time_spec  = usrp->get_time_now() + uhd::time_spec_t(0.05);
+    stream_cmd.trigger = uhd::stream_cmd_t::trigger_t::TX_RUNNING;
     rx_stream->issue_stream_cmd(stream_cmd);
 
     typedef std::map<size_t, size_t> SizeMap;
