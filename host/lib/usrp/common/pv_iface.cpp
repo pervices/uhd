@@ -206,7 +206,7 @@ void pv_iface::set_double(const std::string pre, double data){
 // wrapper for type <bool> through the ASCII Crimson interface
 bool pv_iface::get_bool(std::string req) {
     try {
-        int x = std::stoi(req);
+        int x = std::stoi(get_string(req));
         return x != 0;
     } catch(std::exception &e) {
         UHD_LOGGER_WARNING(PV_IFACE_DEBUG_NAME_C) << "Failed to get bool property: " << e.what();
