@@ -218,7 +218,7 @@ void recv_to_file(uhd::usrp::multi_usrp::sptr usrp,
                                      ? uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS
                                      : uhd::stream_cmd_t::STREAM_MODE_NUM_SAMPS_AND_DONE);
     stream_cmd.num_samps  = size_t(num_requested_samples);
-    stream_cmd.stream_now = 0;//rx_stream->get_num_channels() == 1;
+    stream_cmd.stream_now = rx_stream->get_num_channels() == 1;
     stream_cmd.time_spec  = usrp->get_time_now() + uhd::time_spec_t(0.05);
     stream_cmd.trigger = uhd::stream_cmd_t::trigger_t::TX_RUNNING;
     rx_stream->issue_stream_cmd(stream_cmd);
