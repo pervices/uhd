@@ -556,8 +556,8 @@ tx_streamer::sptr cyan_nrnt_impl::get_tx_stream(const uhd::stream_args_t &args_)
 
     for (size_t chan_i = 0; chan_i < args.channels.size(); chan_i++){
         const size_t chan = args.channels[chan_i];
-        if(chan > num_rx_channels) {
-            throw uhd::index_error("Request tx streamer with channel " + std::to_string(chan) + " but only " + std::to_string(num_rx_channels) + " channels exist");
+        if(chan >= num_tx_channels) {
+            throw uhd::index_error("Request tx streamer with channel " + std::to_string(chan) + " but only " + std::to_string(num_tx_channels) + " channels exist");
         }
     }
 
