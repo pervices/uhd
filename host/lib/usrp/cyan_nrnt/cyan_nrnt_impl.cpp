@@ -1993,8 +1993,10 @@ void cyan_nrnt_impl::set_time_finished() {
 bool cyan_nrnt_impl::ping_check(std::string sfp, std::string ip) {
     std::lock_guard<std::mutex> ping_lock(ping_mutex);
 
-    size_t sfp_num = sfp.back() - 'a';
-    if(sfp_num > NUMBER_OF_XG_CONTROL_INTF) {
+    // Extract the SFP number
+    // If sfp.empty() set sfp_num to NUMBER_OF_XG_CONTROL_INTF to fail the following bounds check
+    size_t sfp_num = sfp.empty() ? NUMBER_OF_XG_CONTROL_INTF : (size_t) (sfp.back() - 'a');
+    if(sfp_num >= NUMBER_OF_XG_CONTROL_INTF) {
         UHD_LOG_ERROR(CYAN_NRNT_DEBUG_NAME_C, "Ping check requested for sfp port that does not exist: " + sfp);
         return false;
     }
