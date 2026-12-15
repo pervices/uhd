@@ -40,8 +40,9 @@ std::string uhd::get_dev_from_ipv4(std::string ipv4) {
     struct ifaddrs *ifaddr_head = ifaddr_start;
     while (ifaddr_head != NULL) {
 
-        if(ifaddr_head->ifa_addr->sa_family != AF_INET) {
-            //Skip non IPV4 addresses
+        // ifa_addr is NULL for interfaces without a link-layer address (tun, WireGuard, PPP, CAN), which are common when using a VPN
+        if(ifaddr_head->ifa_addr == NULL || ifaddr_head->ifa_addr->sa_family != AF_INET) {
+            //Skip interfaces without an address and non IPV4 addresses
         } else {
             // Buffer to store ip
             char ip_buff[INET_ADDRSTRLEN];
