@@ -248,7 +248,7 @@ rx_streamer::sptr crimson_tng_impl::get_rx_stream(const uhd::stream_args_t &args
 
     for (size_t chan_i = 0; chan_i < args.channels.size(); chan_i++){
         const size_t chan = args.channels[chan_i];
-        if(chan > num_rx_channels) {
+        if(chan >= num_rx_channels) {
             std::string message = "Requested rx streamer with channel " + std::to_string(chan) + " but only " + std::to_string(num_rx_channels) + " channels exist";
             UHD_LOG_ERROR(product_name_c, message);
             throw uhd::index_error(message);
