@@ -1,3 +1,13 @@
+uhdpv (4.10.0.16-0ubuntu1) ubuntu_release; urgency=low
+
+  * Fix segmentation fault when creating RX streamers on hosts with network
+    interfaces that have no link-layer address (e.g. VPN tun or WireGuard interfaces)
+  * Fix channel bounds checks accepting a channel one past the last channel
+  * Fix Cyan TX streamers checking requested channels against the number of
+    RX channels
+
+ -- Per Vices <packages@pervices.com>  Mon, 14 Dec 2026 19:41:38 -0500
+
 uhdpv (4.10.0.15-0ubuntu1) ubuntu_release; urgency=low
 
   * Removing std::format from new trigger API headers for compatibility with older C++ versions
